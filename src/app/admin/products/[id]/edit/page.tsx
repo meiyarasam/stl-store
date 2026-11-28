@@ -561,7 +561,7 @@ export default function EditProductPage() {
       });
 
       if (!res.success) {
-        throw new Error(res.error || res.message || "Failed to update product.");
+        throw new Error(res.message || res.error || "Failed to update product.");
       }
 
       setMessage({

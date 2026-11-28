@@ -267,48 +267,54 @@ export async function POST(req: Request) {
     });
 
     // 6. Execute atomic Prisma transaction
-    const product = await prisma.$transaction(async (tx) => {
-      return tx.product.create({
-        data: {
-          title: title.trim(),
-          slug: finalSlug,
-          shortDescription: shortDescription?.trim() || title.trim(),
-          fullDescription: fullDescription?.trim() || shortDescription?.trim() || title.trim(),
-          categoryId: finalCategoryId,
-          supportedPrinters: supportedPrinters || "FDM / SLA / Resin",
-          printingSettings: printingSettings?.trim() ? printingSettings.trim() : null,
-          licenceType: licenceType || "Personal Use Only (Non-Commercial)",
-          isPublished: typeof isPublished === "boolean" ? isPublished : true,
-          isFeatured: typeof isFeatured === "boolean" ? isFeatured : true,
-          prices: {
-            create: priceRecords.map((p) => ({
-              currency: p.currency,
-              amount: p.amount,
-              exchangeRate: p.exchangeRate,
-              isEnabled: true,
-            })),
+    const product = await prisma.$transaction(
+      async (tx) => {
+        return tx.product.create({
+          data: {
+            title: title.trim(),
+            slug: finalSlug,
+            shortDescription: shortDescription?.trim() || title.trim(),
+            fullDescription: fullDescription?.trim() || shortDescription?.trim() || title.trim(),
+            categoryId: finalCategoryId,
+            supportedPrinters: supportedPrinters || "FDM / SLA / Resin",
+            printingSettings: printingSettings?.trim() ? printingSettings.trim() : null,
+            licenceType: licenceType || "Personal Use Only (Non-Commercial)",
+            isPublished: typeof isPublished === "boolean" ? isPublished : true,
+            isFeatured: typeof isFeatured === "boolean" ? isFeatured : true,
+            prices: {
+              create: priceRecords.map((p) => ({
+                currency: p.currency,
+                amount: p.amount,
+                exchangeRate: p.exchangeRate,
+                isEnabled: true,
+              })),
+            },
+            images: {
+              create: formattedImages,
+            },
+            files: {
+              create: files.map((f: any) => ({
+                fileName: f.fileName || "model.stl",
+                fileType: parseFileType(f.fileType),
+                fileSizeBytes: BigInt(f.fileSizeBytes || 50000000),
+                storagePath: f.storagePath || `products/${finalSlug}/${f.fileName || "model.stl"}`,
+                isDownloadable: true,
+              })),
+            },
           },
-          images: {
-            create: formattedImages,
+          include: {
+            prices: true,
+            images: true,
+            files: true,
+            category: true,
           },
-          files: {
-            create: files.map((f: any) => ({
-              fileName: f.fileName || "model.stl",
-              fileType: parseFileType(f.fileType),
-              fileSizeBytes: BigInt(f.fileSizeBytes || 50000000),
-              storagePath: f.storagePath || `products/${finalSlug}/${f.fileName || "model.stl"}`,
-              isDownloadable: true,
-            })),
-          },
-        },
-        include: {
-          prices: true,
-          images: true,
-          files: true,
-          category: true,
-        },
-      });
-    });
+        });
+      },
+      {
+        maxWait: 5000,
+        timeout: 15000,
+      }
+    );
 
     // Sanitize BigInt values so JSON response serializes cleanly
     const sanitizedProduct = {

@@ -238,137 +238,180 @@ export async function PUT(
         })
       : null;
 
-    // Execute atomic update transaction
-    const updated = await prisma.$transaction(async (tx) => {
-      // 1. Update prices if provided
-      if (priceRecords.length > 0) {
-        for (const p of priceRecords) {
-          await tx.productPrice.upsert({
-            where: {
-              productId_currency: {
-                productId: id,
-                currency: p.currency,
-              },
-            },
-            create: {
+    // Check if price actually changed compared to current INR price
+    const currentInr = existingProduct.prices?.find((p) => p.currency === "INR");
+    const pricesChanged =
+      priceRecords.length > 0 &&
+      (!currentInr || Math.abs(Number(currentInr.amount) - inrBasePrice) > 0.001);
+
+    // Check if images actually changed
+    const existingImageUrls = (existingProduct.images || []).map((img) => img.url).join(",");
+    const newImageUrls = (formattedImages || []).map((img) => img.url).join(",");
+    const imagesChanged = Boolean(
+      formattedImages && formattedImages.length > 0 && existingImageUrls !== newImageUrls
+    );
+
+    // Execute atomic update transaction with optimized workload & 15s timeout
+    const updated = await prisma.$transaction(
+      async (tx) => {
+        // 1. Update prices concurrently ONLY when prices actually changed
+        if (pricesChanged && priceRecords.length > 0) {
+          await Promise.all(
+            priceRecords.map((p) =>
+              tx.productPrice.upsert({
+                where: {
+                  productId_currency: {
+                    productId: id,
+                    currency: p.currency,
+                  },
+                },
+                create: {
+                  productId: id,
+                  currency: p.currency,
+                  amount: p.amount,
+                  exchangeRate: p.exchangeRate,
+                  isEnabled: true,
+                },
+                update: {
+                  amount: p.amount,
+                  exchangeRate: p.exchangeRate,
+                  isEnabled: true,
+                },
+              })
+            )
+          );
+        }
+
+        // 2. Update images ONLY when images actually changed
+        if (imagesChanged && formattedImages && formattedImages.length > 0) {
+          await tx.productImage.deleteMany({ where: { productId: id } });
+          await tx.productImage.createMany({
+            data: formattedImages.map((img) => ({
+              ...img,
               productId: id,
-              currency: p.currency,
-              amount: p.amount,
-              exchangeRate: p.exchangeRate,
-              isEnabled: true,
-            },
-            update: {
-              amount: p.amount,
-              exchangeRate: p.exchangeRate,
-              isEnabled: true,
-            },
+            })),
           });
         }
-      }
 
-      // 2. Update images if provided
-      if (formattedImages && formattedImages.length > 0) {
-        await tx.productImage.deleteMany({ where: { productId: id } });
-        await tx.productImage.createMany({
-          data: formattedImages.map((img) => ({
-            ...img,
-            productId: id,
-          })),
-        });
-      }
+        // 3. Update files ONLY for items that changed, using parallel writes
+        if (Array.isArray(files) && files.length > 0) {
+          const existingFiles = existingProduct.files || [];
+          const processedExistingIds = new Set<string>();
+          const fileWrites: Promise<any>[] = [];
 
-      // 3. Update files if provided
-      if (Array.isArray(files) && files.length > 0) {
-        const existingFiles = existingProduct.files || [];
-        const processedExistingIds = new Set<string>();
+          for (const f of files) {
+            const fileType = parseFileType(f.fileType);
+            const fileName = f.fileName || (fileType === "ZIP" ? "package.zip" : "model.stl");
+            const fileSizeBytes = BigInt(Math.round(Number(f.fileSizeBytes) || 50000000));
+            const storagePath = f.storagePath || `products/${existingProduct.slug}/${fileName}`;
 
-        for (const f of files) {
-          const fileType = parseFileType(f.fileType);
-          const fileName = f.fileName || (fileType === "ZIP" ? "package.zip" : "model.stl");
-          const fileSizeBytes = BigInt(Math.round(Number(f.fileSizeBytes) || 50000000));
-          const storagePath = f.storagePath || `products/${existingProduct.slug}/${fileName}`;
+            // Match strategy:
+            // 1. Exact storagePath match (file unchanged, metadata edit)
+            // 2. Or same fileType match not yet processed (replacement file)
+            const exactMatch = existingFiles.find(
+              (ef) => ef.storagePath === storagePath && !processedExistingIds.has(ef.id)
+            );
+            const typeMatch = !exactMatch
+              ? existingFiles.find(
+                  (ef) => ef.fileType === fileType && !processedExistingIds.has(ef.id)
+                )
+              : null;
 
-          // Match strategy:
-          // 1. Exact storagePath match (file unchanged, metadata edit)
-          // 2. Or same fileType match not yet processed (replacement file)
-          const exactMatch = existingFiles.find(
-            (ef) => ef.storagePath === storagePath && !processedExistingIds.has(ef.id)
-          );
-          const typeMatch = !exactMatch
-            ? existingFiles.find(
-                (ef) => ef.fileType === fileType && !processedExistingIds.has(ef.id)
-              )
-            : null;
+            const matchedExisting = exactMatch || typeMatch;
 
-          const matchedExisting = exactMatch || typeMatch;
+            if (matchedExisting) {
+              processedExistingIds.add(matchedExisting.id);
+              // Only issue UPDATE if fields actually changed
+              const hasChanged =
+                matchedExisting.fileName !== fileName ||
+                matchedExisting.fileType !== fileType ||
+                matchedExisting.storagePath !== storagePath ||
+                matchedExisting.fileSizeBytes !== fileSizeBytes ||
+                !matchedExisting.isDownloadable;
 
-          if (matchedExisting) {
-            processedExistingIds.add(matchedExisting.id);
-            // Update existing record, preserving record ID and related customer downloads
-            await tx.productFile.update({
-              where: { id: matchedExisting.id },
-              data: {
-                fileName,
-                fileType,
-                fileSizeBytes,
-                storagePath,
-                isDownloadable: true,
-              },
-            });
-          } else {
-            // New file added
-            await tx.productFile.create({
-              data: {
-                productId: id,
-                fileName,
-                fileType,
-                fileSizeBytes,
-                storagePath,
-                isDownloadable: true,
-              },
-            });
-          }
-        }
-
-        // Handle existing files not in the incoming payload (removed by admin)
-        for (const ef of existingFiles) {
-          if (!processedExistingIds.has(ef.id)) {
-            const hasDownloads = await tx.download.count({ where: { productFileId: ef.id } });
-            if (hasDownloads > 0) {
-              await tx.productFile.update({
-                where: { id: ef.id },
-                data: { isDownloadable: false },
-              });
+              if (hasChanged) {
+                fileWrites.push(
+                  tx.productFile.update({
+                    where: { id: matchedExisting.id },
+                    data: {
+                      fileName,
+                      fileType,
+                      fileSizeBytes,
+                      storagePath,
+                      isDownloadable: true,
+                    },
+                  })
+                );
+              }
             } else {
-              await tx.productFile.delete({ where: { id: ef.id } });
+              // New file added
+              fileWrites.push(
+                tx.productFile.create({
+                  data: {
+                    productId: id,
+                    fileName,
+                    fileType,
+                    fileSizeBytes,
+                    storagePath,
+                    isDownloadable: true,
+                  },
+                })
+              );
             }
           }
-        }
-      }
 
-      // 4. Update core product attributes
-      return tx.product.update({
-        where: { id },
-        data: {
-          ...(title ? { title: title.trim() } : {}),
-          ...(slug ? { slug: slug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-") } : {}),
-          ...(shortDescription !== undefined ? { shortDescription: shortDescription.trim() } : {}),
-          ...(fullDescription !== undefined ? { fullDescription: fullDescription.trim() } : {}),
-          ...(targetCatId ? { categoryId: targetCatId } : {}),
-          ...(supportedPrinters !== undefined ? { supportedPrinters: supportedPrinters.trim() } : {}),
-          ...(printingSettings !== undefined ? { printingSettings: printingSettings.trim() } : {}),
-          ...(licenceType !== undefined ? { licenceType: licenceType.trim() } : {}),
-          ...(isPublished !== undefined ? { isPublished } : {}),
-          ...(isFeatured !== undefined ? { isFeatured } : {}),
-        },
-        include: {
-          category: true,
-          prices: true,
-          images: { orderBy: { sortOrder: "asc" } },
-          files: { where: { isDownloadable: true } },
-        },
-      });
-    });
+          // Handle existing files not in the incoming payload (removed by admin)
+          for (const ef of existingFiles) {
+            if (!processedExistingIds.has(ef.id)) {
+              fileWrites.push(
+                (async () => {
+                  const hasDownloads = await tx.download.count({ where: { productFileId: ef.id } });
+                  if (hasDownloads > 0) {
+                    await tx.productFile.update({
+                      where: { id: ef.id },
+                      data: { isDownloadable: false },
+                    });
+                  } else {
+                    await tx.productFile.delete({ where: { id: ef.id } });
+                  }
+                })()
+              );
+            }
+          }
+
+          if (fileWrites.length > 0) {
+            await Promise.all(fileWrites);
+          }
+        }
+
+        // 4. Update core product attributes
+        return tx.product.update({
+          where: { id },
+          data: {
+            ...(title ? { title: title.trim() } : {}),
+            ...(slug ? { slug: slug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-") } : {}),
+            ...(shortDescription !== undefined ? { shortDescription: shortDescription.trim() } : {}),
+            ...(fullDescription !== undefined ? { fullDescription: fullDescription.trim() } : {}),
+            ...(targetCatId ? { categoryId: targetCatId } : {}),
+            ...(supportedPrinters !== undefined ? { supportedPrinters: supportedPrinters.trim() } : {}),
+            ...(printingSettings !== undefined ? { printingSettings: printingSettings.trim() } : {}),
+            ...(licenceType !== undefined ? { licenceType: licenceType.trim() } : {}),
+            ...(isPublished !== undefined ? { isPublished } : {}),
+            ...(isFeatured !== undefined ? { isFeatured } : {}),
+          },
+          include: {
+            category: true,
+            prices: true,
+            images: { orderBy: { sortOrder: "asc" } },
+            files: { where: { isDownloadable: true } },
+          },
+        });
+      },
+      {
+        maxWait: 5000,
+        timeout: 15000,
+      }
+    );
 
     const sanitizedProduct = {
       ...updated,
@@ -407,9 +450,22 @@ export async function PUT(
     });
   } catch (err: any) {
     console.error("PUT /api/admin/products/[id] error:", err);
+    const isTimeout =
+      err?.message?.includes("Transaction already closed") ||
+      err?.message?.includes("timeout") ||
+      err?.code === "P2028";
+
+    const userMessage = isTimeout
+      ? "Database update timed out. The operation workload has been optimized; please retry."
+      : err.message || "Failed to update product";
+
     return NextResponse.json(
-      { success: false, message: "Failed to update product", error: err.message },
-      { status: 500 }
+      {
+        success: false,
+        message: userMessage,
+        error: err.message,
+      },
+      { status: isTimeout ? 504 : 500 }
     );
   }
 }
@@ -492,13 +548,19 @@ export async function DELETE(
       }
 
       // 2. Hard database deletion since no customer order references this product
-      await prisma.$transaction(async (tx) => {
-        await tx.cartItem.deleteMany({ where: { productId: id } });
-        await tx.wishlist.deleteMany({ where: { productId: id } });
-        await tx.review.deleteMany({ where: { productId: id } });
-        await tx.download.deleteMany({ where: { productId: id } });
-        await tx.product.delete({ where: { id } });
-      });
+      await prisma.$transaction(
+        async (tx) => {
+          await tx.cartItem.deleteMany({ where: { productId: id } });
+          await tx.wishlist.deleteMany({ where: { productId: id } });
+          await tx.review.deleteMany({ where: { productId: id } });
+          await tx.download.deleteMany({ where: { productId: id } });
+          await tx.product.delete({ where: { id } });
+        },
+        {
+          maxWait: 5000,
+          timeout: 15000,
+        }
+      );
     } else {
       // Preserve historical customer orders & purchase downloads by soft-deleting
       await prisma.product.update({
