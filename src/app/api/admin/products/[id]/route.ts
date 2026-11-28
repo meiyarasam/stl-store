@@ -81,7 +81,7 @@ export async function GET(
         category: true,
         prices: true,
         images: { orderBy: { sortOrder: "asc" } },
-        files: true,
+        files: { where: { isDownloadable: true } },
       },
     });
 
@@ -279,17 +279,71 @@ export async function PUT(
 
       // 3. Update files if provided
       if (Array.isArray(files) && files.length > 0) {
-        await tx.productFile.deleteMany({ where: { productId: id } });
-        await tx.productFile.createMany({
-          data: files.map((f: any) => ({
-            productId: id,
-            fileName: f.fileName || "model.stl",
-            fileType: parseFileType(f.fileType),
-            fileSizeBytes: BigInt(f.fileSizeBytes || 50000000),
-            storagePath: f.storagePath || `products/${existingProduct.slug}/${f.fileName || "model.stl"}`,
-            isDownloadable: true,
-          })),
-        });
+        const existingFiles = existingProduct.files || [];
+        const processedExistingIds = new Set<string>();
+
+        for (const f of files) {
+          const fileType = parseFileType(f.fileType);
+          const fileName = f.fileName || (fileType === "ZIP" ? "package.zip" : "model.stl");
+          const fileSizeBytes = BigInt(Math.round(Number(f.fileSizeBytes) || 50000000));
+          const storagePath = f.storagePath || `products/${existingProduct.slug}/${fileName}`;
+
+          // Match strategy:
+          // 1. Exact storagePath match (file unchanged, metadata edit)
+          // 2. Or same fileType match not yet processed (replacement file)
+          const exactMatch = existingFiles.find(
+            (ef) => ef.storagePath === storagePath && !processedExistingIds.has(ef.id)
+          );
+          const typeMatch = !exactMatch
+            ? existingFiles.find(
+                (ef) => ef.fileType === fileType && !processedExistingIds.has(ef.id)
+              )
+            : null;
+
+          const matchedExisting = exactMatch || typeMatch;
+
+          if (matchedExisting) {
+            processedExistingIds.add(matchedExisting.id);
+            // Update existing record, preserving record ID and related customer downloads
+            await tx.productFile.update({
+              where: { id: matchedExisting.id },
+              data: {
+                fileName,
+                fileType,
+                fileSizeBytes,
+                storagePath,
+                isDownloadable: true,
+              },
+            });
+          } else {
+            // New file added
+            await tx.productFile.create({
+              data: {
+                productId: id,
+                fileName,
+                fileType,
+                fileSizeBytes,
+                storagePath,
+                isDownloadable: true,
+              },
+            });
+          }
+        }
+
+        // Handle existing files not in the incoming payload (removed by admin)
+        for (const ef of existingFiles) {
+          if (!processedExistingIds.has(ef.id)) {
+            const hasDownloads = await tx.download.count({ where: { productFileId: ef.id } });
+            if (hasDownloads > 0) {
+              await tx.productFile.update({
+                where: { id: ef.id },
+                data: { isDownloadable: false },
+              });
+            } else {
+              await tx.productFile.delete({ where: { id: ef.id } });
+            }
+          }
+        }
       }
 
       // 4. Update core product attributes
@@ -311,7 +365,7 @@ export async function PUT(
           category: true,
           prices: true,
           images: { orderBy: { sortOrder: "asc" } },
-          files: true,
+          files: { where: { isDownloadable: true } },
         },
       });
     });

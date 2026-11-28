@@ -19,9 +19,12 @@ import {
   RefreshCw,
   X,
   Eye,
+  FolderUp,
+  FolderArchive,
 } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
+import JSZip from "jszip";
 import { uploadFileToStorage } from "@/lib/storage/clientUpload";
 import { safeFetchJson } from "@/lib/api/safeFetch";
 
@@ -57,7 +60,7 @@ export default function EditProductPage() {
   const [imageProgress, setImageProgress] = useState<number>(0);
   const [imageError, setImageError] = useState<string | null>(null);
 
-  // 2. Primary 3D STL / 3MF Model File
+  // 2. Primary 3D STL / 3MF Model File (Optional when ZIP is present)
   const [stlFileName, setStlFileName] = useState("");
   const [stlFileSize, setStlFileSize] = useState<number>(0);
   const [stlStoragePath, setStlStoragePath] = useState<string>("");
@@ -65,13 +68,18 @@ export default function EditProductPage() {
   const [stlProgress, setStlProgress] = useState<number>(0);
   const [stlError, setStlError] = useState<string | null>(null);
 
-  // 3. Optional ZIP Package Archive
+  // 3. ZIP or Folder Package Archive
+  const [packageMode, setPackageMode] = useState<"zip" | "folder">("zip");
   const [zipFileName, setZipFileName] = useState("");
   const [zipFileSize, setZipFileSize] = useState<number>(0);
   const [zipStoragePath, setZipStoragePath] = useState<string>("");
   const [isUploadingZip, setIsUploadingZip] = useState(false);
   const [zipProgress, setZipProgress] = useState<number>(0);
   const [zipError, setZipError] = useState<string | null>(null);
+  const [isZippingFolder, setIsZippingFolder] = useState<boolean>(false);
+  const [zippingProgress, setZippingProgress] = useState<number>(0);
+  const [folderFileCount, setFolderFileCount] = useState<number>(0);
+  const [isPackagedFromFolder, setIsPackagedFromFolder] = useState<boolean>(false);
 
   // Product Base Price & Live Currency Conversion
   const [priceINR, setPriceINR] = useState("999");
@@ -85,7 +93,16 @@ export default function EditProductPage() {
 
   const stlInputRef = useRef<HTMLInputElement>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+
+  // Ensure folder upload attributes are active on webkit/chromium browsers
+  useEffect(() => {
+    if (folderInputRef.current) {
+      folderInputRef.current.setAttribute("webkitdirectory", "");
+      folderInputRef.current.setAttribute("directory", "");
+    }
+  }, []);
 
   // Fetch live exchange rates
   const fetchRates = async (forceRefresh = false) => {
@@ -314,8 +331,8 @@ export default function EditProductPage() {
     }
   };
 
-  // 3. Handle Optional ZIP Package Upload
-  const handleZipFileUpload = async (file: File) => {
+  // 3. Handle ZIP Package Upload (Option A: Direct .zip, or Option B: packaged folder)
+  const handleZipFileUpload = async (file: File, isFromFolder = false) => {
     if (!file) return;
 
     const ext = file.name.split(".").pop()?.toLowerCase() || "";
@@ -335,6 +352,7 @@ export default function EditProductPage() {
     setZipProgress(0);
     setZipError(null);
     setMessage(null);
+    setIsPackagedFromFolder(isFromFolder);
 
     try {
       const result = await uploadFileToStorage({
@@ -349,8 +367,90 @@ export default function EditProductPage() {
     } catch (err: any) {
       console.error("ZIP storage upload error:", err);
       setZipError(err.message || "Failed to upload ZIP archive to private storage.");
+      // Note: Preserve existing zipStoragePath on error so previous valid package is not wiped
     } finally {
       setIsUploadingZip(false);
+    }
+  };
+
+  // 4. Handle Folder Upload (Option B: packages folder to ZIP preserving nested structure)
+  const handleFolderUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawFiles = e.target.files;
+    if (!rawFiles || rawFiles.length === 0) return;
+
+    setZipError(null);
+    setMessage(null);
+
+    // Filter out OS junk files (.DS_Store, Thumbs.db, desktop.ini)
+    const cleanFiles = Array.from(rawFiles).filter((f) => {
+      const name = f.name.toLowerCase();
+      return !name.startsWith(".") && name !== "thumbs.db" && name !== "desktop.ini";
+    });
+
+    if (cleanFiles.length === 0) {
+      setZipError("Selected folder contains no valid files.");
+      if (folderInputRef.current) folderInputRef.current.value = "";
+      return;
+    }
+
+    // 1. Calculate uncompressed folder size
+    let totalBytes = 0;
+    for (const f of cleanFiles) {
+      totalBytes += f.size;
+    }
+
+    if (totalBytes > 250 * 1024 * 1024) {
+      setZipError(`Folder total uncompressed size (${formatBytes(totalBytes)}) exceeds the 250 MB limit.`);
+      if (folderInputRef.current) folderInputRef.current.value = "";
+      return;
+    }
+
+    // 2. Derive root folder name
+    const firstRel = cleanFiles[0].webkitRelativePath || cleanFiles[0].name;
+    const rootName = firstRel.includes("/") ? firstRel.split("/")[0] : (slug || "folder_package");
+    const zipName = `${rootName}.zip`;
+
+    setFolderFileCount(cleanFiles.length);
+    setIsZippingFolder(true);
+    setZippingProgress(0);
+
+    try {
+      const zip = new JSZip();
+
+      // Add each file with preserved relative path structure
+      for (const file of cleanFiles) {
+        const relativePath = file.webkitRelativePath || file.name;
+        zip.file(relativePath, file);
+      }
+
+      // Generate ZIP blob with progress callback
+      const zipBlob = await zip.generateAsync(
+        {
+          type: "blob",
+          compression: "DEFLATE",
+          compressionOptions: { level: 6 },
+        },
+        (metadata) => {
+          setZippingProgress(Math.round(metadata.percent));
+        }
+      );
+
+      setIsZippingFolder(false);
+
+      // Create standard File from Blob preserving original folder name
+      const packagedZipFile = new File([zipBlob], zipName, {
+        type: "application/zip",
+        lastModified: Date.now(),
+      });
+
+      // Upload to Supabase Storage
+      await handleZipFileUpload(packagedZipFile, true);
+    } catch (err: any) {
+      console.error("Folder packaging error:", err);
+      setZipError(`Failed to package folder: ${err.message || "Unknown error"}`);
+      setIsZippingFolder(false);
+    } finally {
+      if (folderInputRef.current) folderInputRef.current.value = "";
     }
   };
 
@@ -382,17 +482,19 @@ export default function EditProductPage() {
       return;
     }
 
-    if (!stlStoragePath.trim()) {
+    // At least one downloadable file (STL or ZIP/folder package) must exist
+    const hasDownloadableFile = Boolean(stlStoragePath.trim() || zipStoragePath.trim());
+    if (!hasDownloadableFile) {
       setMessage({
-        text: "Please provide the primary 3D STL model file.",
+        text: "Please provide at least one downloadable file: either a primary 3D STL/3MF model or a complete ZIP/folder package.",
         type: "error",
       });
       return;
     }
 
-    if (isUploadingImage || isUploadingStl || isUploadingZip) {
+    if (isUploadingImage || isUploadingStl || isUploadingZip || isZippingFolder) {
       setMessage({
-        text: "File uploads are still in progress. Please wait for completion before saving.",
+        text: "File uploads or folder packaging are still in progress. Please wait for completion before saving.",
         type: "error",
       });
       return;
@@ -425,19 +527,27 @@ export default function EditProductPage() {
         exchangeRates: activeRates,
         images: [imageUrl.trim()],
         files: [
-          {
-            fileName: stlFileName.trim() || "model.stl",
-            fileType: stlFileName.endsWith(".3mf") ? "THREE_MF" : stlFileName.endsWith(".obj") ? "OBJ" : "STL",
-            fileSizeBytes: stlFileSize || 45000000,
-            storagePath: stlStoragePath,
-          },
-          ...(zipFileName.trim() && zipStoragePath
+          ...(stlFileName.trim() && stlStoragePath.trim()
+            ? [
+                {
+                  fileName: stlFileName.trim(),
+                  fileType: stlFileName.endsWith(".3mf")
+                    ? "THREE_MF"
+                    : stlFileName.endsWith(".obj")
+                    ? "OBJ"
+                    : "STL",
+                  fileSizeBytes: stlFileSize || 45000000,
+                  storagePath: stlStoragePath.trim(),
+                },
+              ]
+            : []),
+          ...(zipFileName.trim() && zipStoragePath.trim()
             ? [
                 {
                   fileName: zipFileName.trim(),
                   fileType: "ZIP",
                   fileSizeBytes: zipFileSize || 95000000,
-                  storagePath: zipStoragePath,
+                  storagePath: zipStoragePath.trim(),
                 },
               ]
             : []),
@@ -471,13 +581,13 @@ export default function EditProductPage() {
     }
   };
 
+  const hasDownloadableFile = Boolean(stlStoragePath.trim() || zipStoragePath.trim());
   const isSaveDisabled =
     isLoading ||
     isUploadingImage ||
     isUploadingStl ||
     isUploadingZip ||
-    !imageUrl.trim() ||
-    !stlStoragePath.trim();
+    isZippingFolder;
 
   if (isFetchingProduct) {
     return (
@@ -996,7 +1106,10 @@ export default function EditProductPage() {
                 <div>
                   <label className="block text-xs font-bold text-zinc-900 flex items-center gap-1.5">
                     <FileCode className="w-4 h-4 text-emerald-600" />
-                    Primary 3D STL / 3MF Model File *
+                    <span>Primary 3D STL / 3MF Model File</span>
+                    <span className="text-[11px] font-normal text-zinc-500">
+                      (Optional if ZIP package provided)
+                    </span>
                   </label>
                   <p className="text-[11px] text-zinc-500 mt-0.5">
                     Binary 3D model file stored in private storage (stl-files-private).
@@ -1011,9 +1124,13 @@ export default function EditProductPage() {
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Model Ready
                   </span>
+                ) : zipStoragePath ? (
+                  <span className="text-[11px] text-zinc-500 font-medium">
+                    Optional (ZIP package active)
+                  </span>
                 ) : (
                   <span className="text-[11px] text-amber-600 font-semibold">
-                    Upload Required
+                    STL or ZIP Required
                   </span>
                 )}
               </div>
@@ -1069,6 +1186,20 @@ export default function EditProductPage() {
                       <RefreshCw className="w-3 h-3" />
                       <span>Replace</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStlStoragePath("");
+                        setStlFileName("");
+                        setStlFileSize(0);
+                      }}
+                      disabled={isUploadingStl}
+                      className="p-1.5 text-zinc-400 hover:text-red-600 rounded-md transition-colors"
+                      title="Remove model file"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
               ) : (
@@ -1080,34 +1211,90 @@ export default function EditProductPage() {
                   <p className="text-xs font-bold text-zinc-800">
                     Click to select .STL / .3MF / .OBJ file from your computer
                   </p>
+                  <p className="text-[11px] text-zinc-500 mt-1">
+                    Optional if a complete ZIP/folder package is uploaded
+                  </p>
                 </div>
               )}
             </div>
 
-            {/* 3. Optional ZIP Archive Card */}
+            {/* 3. ZIP or Folder Package Archive Card */}
             <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-4 sm:p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
                   <label className="block text-xs font-bold text-zinc-900 flex items-center gap-1.5">
                     <FileArchive className="w-4 h-4 text-amber-600" />
-                    Complete ZIP Package Archive (Optional)
+                    <span>Package Archive (ZIP or Folder)</span>
+                    <span className="text-[11px] font-normal text-zinc-500">
+                      {stlStoragePath ? "(Optional)" : "(Required if no STL uploaded)"}
+                    </span>
                   </label>
                   <p className="text-[11px] text-zinc-500 mt-0.5">
-                    Optional bundle containing pre-supported files, variations, and printing guide.
+                    Upload an existing .ZIP archive or select an entire folder from your computer.
                   </p>
                 </div>
 
-                {isUploadingZip ? (
-                  <span className="text-[11px] text-blue-600 flex items-center gap-1.5 font-semibold">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Uploading: {zipProgress}%
+                {isZippingFolder ? (
+                  <span className="text-[11px] text-amber-700 flex items-center gap-1.5 font-semibold bg-amber-50 px-2.5 py-1 rounded-full border border-amber-200 shrink-0">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" /> Packaging Folder: {zippingProgress}%
+                  </span>
+                ) : isUploadingZip ? (
+                  <span className="text-[11px] text-blue-600 flex items-center gap-1.5 font-semibold bg-blue-50 px-2.5 py-1 rounded-full border border-blue-200 shrink-0">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Uploading to Storage: {zipProgress}%
                   </span>
                 ) : zipStoragePath ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-amber-600" /> ZIP Ready
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 shrink-0">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-amber-600" /> Stored: {formatBytes(zipFileSize)}
                   </span>
-                ) : null}
+                ) : stlStoragePath ? (
+                  <span className="text-[11px] text-zinc-400 font-medium">
+                    Optional if STL is uploaded
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-amber-600 font-semibold">
+                    STL or ZIP Required
+                  </span>
+                )}
               </div>
 
+              {/* Two Clear Choices: Upload ZIP Archive vs Upload Folder */}
+              {!zipStoragePath && !isUploadingZip && !isZippingFolder && (
+                <div className="grid grid-cols-2 gap-2 bg-zinc-200/60 p-1 rounded-lg border border-zinc-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPackageMode("zip");
+                      setZipError(null);
+                    }}
+                    className={`flex items-center justify-center gap-2 py-2 px-3 rounded-md text-xs font-bold transition-all ${
+                      packageMode === "zip"
+                        ? "bg-white text-zinc-950 shadow-xs border border-zinc-200"
+                        : "text-zinc-600 hover:text-zinc-900"
+                    }`}
+                  >
+                    <FileArchive className="w-4 h-4 text-amber-600" />
+                    <span>Upload ZIP Archive</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPackageMode("folder");
+                      setZipError(null);
+                    }}
+                    className={`flex items-center justify-center gap-2 py-2 px-3 rounded-md text-xs font-bold transition-all ${
+                      packageMode === "folder"
+                        ? "bg-white text-zinc-950 shadow-xs border border-zinc-200"
+                        : "text-zinc-600 hover:text-zinc-900"
+                    }`}
+                  >
+                    <FolderUp className="w-4 h-4 text-blue-600" />
+                    <span>Upload Folder</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Error Banner */}
               {zipError && (
                 <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
@@ -1115,36 +1302,81 @@ export default function EditProductPage() {
                 </div>
               )}
 
-              {isUploadingZip && (
-                <div className="w-full bg-zinc-200 rounded-full h-1.5 overflow-hidden">
-                  <div
-                    className="bg-amber-600 h-1.5 rounded-full transition-all duration-150"
-                    style={{ width: `${zipProgress}%` }}
-                  />
+              {/* Packaging / Uploading Progress Bars */}
+              {isZippingFolder && (
+                <div className="space-y-1.5 bg-amber-50/60 p-3 rounded-lg border border-amber-200/70">
+                  <div className="flex justify-between text-[11px] text-amber-900 font-medium">
+                    <span>Compressing {folderFileCount} files preserving folder structure...</span>
+                    <span className="font-mono font-bold">{zippingProgress}%</span>
+                  </div>
+                  <div className="w-full bg-amber-200 rounded-full h-1.5 overflow-hidden">
+                    <div
+                      className="bg-amber-600 h-1.5 rounded-full transition-all duration-150"
+                      style={{ width: `${zippingProgress}%` }}
+                    />
+                  </div>
                 </div>
               )}
 
+              {isUploadingZip && (
+                <div className="space-y-1.5 bg-blue-50/60 p-3 rounded-lg border border-blue-200/70">
+                  <div className="flex justify-between text-[11px] text-blue-900 font-medium">
+                    <span>Uploading ZIP archive to private storage...</span>
+                    <span className="font-mono font-bold">{zipProgress}%</span>
+                  </div>
+                  <div className="w-full bg-blue-200 rounded-full h-1.5 overflow-hidden">
+                    <div
+                      className="bg-blue-600 h-1.5 rounded-full transition-all duration-150"
+                      style={{ width: `${zipProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Hidden ZIP File Input */}
               <input
                 ref={zipInputRef}
                 type="file"
                 accept=".zip"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
-                  if (file) handleZipFileUpload(file);
+                  if (file) handleZipFileUpload(file, false);
                 }}
                 className="hidden"
               />
 
+              {/* Hidden Folder Input */}
+              <input
+                ref={folderInputRef}
+                type="file"
+                multiple
+                {...({ webkitdirectory: "", directory: "" } as any)}
+                onChange={handleFolderUpload}
+                className="hidden"
+              />
+
               {zipStoragePath ? (
+                /* Confirmed Stored Package Card */
                 <div className="bg-white border border-amber-300 rounded-xl p-4 flex items-center justify-between shadow-2xs">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-10 h-10 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center font-bold text-xs shrink-0">
-                      ZIP
+                      {isPackagedFromFolder ? (
+                        <FolderArchive className="w-5 h-5 text-amber-600" />
+                      ) : (
+                        "ZIP"
+                      )}
                     </div>
                     <div className="min-w-0">
-                      <p className="text-xs font-bold text-zinc-900 truncate">{zipFileName}</p>
-                      <p className="text-[11px] text-zinc-500 font-mono truncate">
-                        {zipStoragePath}
+                      <div className="flex items-center gap-2">
+                        <p className="text-xs font-bold text-zinc-900 truncate">{zipFileName}</p>
+                        {isPackagedFromFolder && (
+                          <span className="text-[10px] bg-blue-50 text-blue-700 border border-blue-200 px-1.5 py-0.5 rounded font-semibold shrink-0">
+                            Folder Packaged ({folderFileCount} files)
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-zinc-500">
+                        {formatBytes(zipFileSize)} · Stored securely in <span className="font-mono text-amber-700">stl-files-private</span>
                       </p>
                     </div>
                   </div>
@@ -1152,8 +1384,14 @@ export default function EditProductPage() {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => zipInputRef.current?.click()}
-                      disabled={isUploadingZip}
+                      onClick={() => {
+                        if (isPackagedFromFolder) {
+                          folderInputRef.current?.click();
+                        } else {
+                          zipInputRef.current?.click();
+                        }
+                      }}
+                      disabled={isUploadingZip || isZippingFolder}
                       className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded-lg transition-colors"
                     >
                       <RefreshCw className="w-3 h-3" />
@@ -1166,8 +1404,10 @@ export default function EditProductPage() {
                         setZipStoragePath("");
                         setZipFileName("");
                         setZipFileSize(0);
+                        setIsPackagedFromFolder(false);
+                        setFolderFileCount(0);
                       }}
-                      disabled={isUploadingZip}
+                      disabled={isUploadingZip || isZippingFolder}
                       className="p-1.5 text-zinc-400 hover:text-red-600 rounded-md transition-colors"
                       title="Remove archive"
                     >
@@ -1175,14 +1415,32 @@ export default function EditProductPage() {
                     </button>
                   </div>
                 </div>
+              ) : packageMode === "folder" ? (
+                /* Option B: Folder Selection Drop / Click Area */
+                <div
+                  onClick={() => folderInputRef.current?.click()}
+                  className="border-2 border-dashed border-zinc-300 hover:border-blue-500 hover:bg-blue-50/30 rounded-xl p-6 text-center cursor-pointer transition-all group"
+                >
+                  <FolderUp className="w-8 h-8 text-zinc-400 group-hover:text-blue-600 mx-auto mb-2 transition-colors" />
+                  <p className="text-xs font-bold text-zinc-800">
+                    Click to select an entire Folder from your computer
+                  </p>
+                  <p className="text-[11px] text-zinc-500 mt-1 max-w-md mx-auto">
+                    Selects all files and nested subfolders, preserving folder structure and auto-packaging into a verified .ZIP archive before upload (up to 250MB).
+                  </p>
+                </div>
               ) : (
+                /* Option A: ZIP Archive Drop / Click Area */
                 <div
                   onClick={() => zipInputRef.current?.click()}
                   className="border-2 border-dashed border-zinc-300 hover:border-amber-500 hover:bg-amber-50/30 rounded-xl p-4 text-center cursor-pointer transition-all group"
                 >
                   <FileArchive className="w-6 h-6 text-zinc-400 group-hover:text-amber-600 mx-auto mb-1.5 transition-colors" />
                   <p className="text-xs font-bold text-zinc-800">
-                    Click to select .ZIP archive from your computer (optional)
+                    Click to select .ZIP archive from your computer
+                  </p>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">
+                    Standard compressed ZIP bundle up to 250MB
                   </p>
                 </div>
               )}
@@ -1190,24 +1448,33 @@ export default function EditProductPage() {
           </div>
 
           {/* Bottom Action Bar */}
-          <div className="pt-4 border-t border-zinc-100 flex items-center justify-between gap-4">
+          <div className="pt-4 border-t border-zinc-100 flex flex-col sm:flex-row items-center justify-between gap-4">
             <Link
               href="/admin/products"
-              className="px-4 py-2.5 text-xs font-semibold text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 rounded-lg transition-colors"
+              className="px-4 py-2.5 text-xs font-semibold text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 rounded-lg transition-colors order-2 sm:order-1"
             >
               Cancel
             </Link>
 
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              isLoading={isLoading}
-              disabled={isSaveDisabled}
-              className="text-xs font-bold shadow-md bg-zinc-950 text-white hover:bg-zinc-800 px-6 py-2.5 h-auto disabled:opacity-50"
-            >
-              {isLoading ? "Saving Changes..." : "Save Product Changes"}
-            </Button>
+            <div className="flex items-center gap-3 w-full sm:w-auto justify-end order-1 sm:order-2">
+              {!hasDownloadableFile && (
+                <span className="text-xs text-amber-600 font-medium flex items-center gap-1.5 bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-200">
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>STL or ZIP file required to save</span>
+                </span>
+              )}
+
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                isLoading={isLoading}
+                disabled={isSaveDisabled}
+                className="text-xs font-bold shadow-md bg-zinc-950 text-white hover:bg-zinc-800 px-6 py-2.5 h-auto disabled:opacity-50"
+              >
+                {isLoading ? "Saving Changes..." : "Save Product Changes"}
+              </Button>
+            </div>
           </div>
         </form>
       </div>
