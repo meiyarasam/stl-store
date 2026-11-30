@@ -1,8 +1,13 @@
 "use client";
 
-import React, { useRef, useState } from "react";
-import { PayPalProvider, PayPalOneTimePaymentButton } from "@paypal/react-paypal-js/sdk-v6";
-import { ShieldCheck, AlertCircle } from "lucide-react";
+import React, { useRef, useState, useCallback } from "react";
+import {
+  PayPalProvider,
+  PayPalOneTimePaymentButton,
+  usePayPal,
+  INSTANCE_LOADING_STATE,
+} from "@paypal/react-paypal-js/sdk-v6";
+import { ShieldCheck, AlertCircle, Loader2, RefreshCw } from "lucide-react";
 
 interface PayPalButtonContainerProps {
   fullName: string;
@@ -16,6 +21,89 @@ interface PayPalButtonContainerProps {
   clearCart: () => void;
   setErrorMessage: (msg: string | null) => void;
   setIsVerifyingPayment: (val: boolean) => void;
+}
+
+interface InnerCheckoutProps {
+  handleCreateOrder: () => Promise<{ orderId: string }>;
+  handleApprove: (data: { orderId: string }) => Promise<void>;
+  handleCancel: () => void;
+  handleError: (err: any) => void;
+  isProcessing: boolean;
+  onRetry: () => void;
+  currency: string;
+}
+
+/**
+ * Inner component residing within PayPalProvider context.
+ * Directly observes SDK instance lifecycle via usePayPal hook.
+ */
+function PayPalCheckoutInner({
+  handleCreateOrder,
+  handleApprove,
+  handleCancel,
+  handleError,
+  isProcessing,
+  onRetry,
+  currency,
+}: InnerCheckoutProps) {
+  const { loadingStatus, error: sdkError, isHydrated } = usePayPal();
+
+  const isPending = loadingStatus === INSTANCE_LOADING_STATE.PENDING || !isHydrated;
+  const isRejected = loadingStatus === INSTANCE_LOADING_STATE.REJECTED || sdkError !== null;
+
+  if (isPending) {
+    return (
+      <div className="w-full flex items-center justify-center p-3.5 rounded-xl border border-dashed border-zinc-200 bg-zinc-50/80 text-zinc-600 text-xs min-h-[46px] animate-pulse">
+        <div className="flex items-center gap-2">
+          <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
+          <span>Connecting to PayPal Secure Checkout ({currency})...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (isRejected) {
+    return (
+      <div className="w-full p-3.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs space-y-2">
+        <div className="flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+          <div className="flex-1 space-y-0.5">
+            <p className="font-semibold text-red-900">PayPal Checkout Unavailable</p>
+            <p className="text-[11px] text-red-700 leading-relaxed">
+              {sdkError?.message || "Failed to initialize PayPal component. Please check your network and retry."}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium text-[11px] transition shadow-xs cursor-pointer"
+        >
+          <RefreshCw className="w-3 h-3" />
+          <span>Retry Connection</span>
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full min-h-[46px] relative">
+      <PayPalOneTimePaymentButton
+        type="pay"
+        disabled={isProcessing}
+        createOrder={handleCreateOrder}
+        onApprove={handleApprove}
+        onCancel={handleCancel}
+        onError={handleError}
+      />
+      {isProcessing && (
+        <div className="absolute inset-0 bg-white/80 backdrop-blur-[1px] flex items-center justify-center rounded-lg gap-2 text-xs font-medium text-zinc-800 z-10">
+          <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
+          <span>Processing payment...</span>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function PayPalButtonContainer({
@@ -33,12 +121,20 @@ export function PayPalButtonContainer({
 }: PayPalButtonContainerProps) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [internalOrderId, setInternalOrderId] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
   const orderIdRef = useRef<string | null>(null);
 
   const clientId = process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID || "";
-  const environment = (process.env.NEXT_PUBLIC_PAYPAL_ENVIRONMENT || "sandbox").toLowerCase() === "production"
-    ? "production"
-    : "sandbox";
+  
+  // Normalize environment: PayPal JS SDK v6 strictly expects "production" or "sandbox"
+  const rawEnv = (process.env.NEXT_PUBLIC_PAYPAL_ENVIRONMENT || "").toLowerCase().trim();
+  const isProduction = rawEnv === "production" || rawEnv === "live";
+  const environment: "production" | "sandbox" = isProduction ? "production" : "sandbox";
+
+  const handleRetry = useCallback(() => {
+    setErrorMessage(null);
+    setRetryKey((prev) => prev + 1);
+  }, [setErrorMessage]);
 
   if (!clientId) {
     return (
@@ -63,7 +159,10 @@ export function PayPalButtonContainer({
   const handleCreateOrder = async (): Promise<{ orderId: string }> => {
     setErrorMessage(null);
 
-    if (!fullName.trim() || !email.trim()) {
+    const trimmedName = fullName.trim();
+    const trimmedEmail = email.trim();
+
+    if (!trimmedName || !trimmedEmail) {
       const err = "Please enter your name and email address before proceeding with PayPal.";
       setErrorMessage(err);
       throw new Error(err);
@@ -82,8 +181,8 @@ export function PayPalButtonContainer({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          customerName: fullName.trim(),
-          customerEmail: email.trim(),
+          customerName: trimmedName,
+          customerEmail: trimmedEmail,
           customerPhone: phone?.trim() || undefined,
           customerCountry: selectedCountry,
           currency,
@@ -185,26 +284,27 @@ export function PayPalButtonContainer({
         </div>
 
         <p className="text-[11px] text-zinc-500 leading-relaxed">
-          Pay securely using your PayPal balance, bank account, or debit/credit card. Downloads are unlocked immediately upon approval.
+          Pay securely using your PayPal balance, linked bank account, or debit/credit card. Downloads are unlocked immediately upon approval.
         </p>
 
-        {/* PayPal SDK Button */}
+        {/* PayPal SDK v6 Provider & Smart Button */}
         <div className="pt-1 w-full min-h-[50px] relative">
           <PayPalProvider
-            key={`paypal-${currency}-${clientId}`}
+            key={`paypal-${currency}-${clientId}-${environment}-${retryKey}`}
             clientId={clientId}
             environment={environment}
             components={["paypal-payments"]}
             pageType="checkout"
           >
-            <div className="w-full">
-              <PayPalOneTimePaymentButton
-                createOrder={handleCreateOrder}
-                onApprove={handleApprove}
-                onCancel={handleCancel}
-                onError={handleError}
-              />
-            </div>
+            <PayPalCheckoutInner
+              handleCreateOrder={handleCreateOrder}
+              handleApprove={handleApprove}
+              handleCancel={handleCancel}
+              handleError={handleError}
+              isProcessing={isProcessing}
+              onRetry={handleRetry}
+              currency={currency}
+            />
           </PayPalProvider>
         </div>
 

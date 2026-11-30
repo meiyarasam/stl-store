@@ -529,8 +529,8 @@ export default function CheckoutPage() {
                   International Payment Gateway
                 </h3>
                 <PayPalButtonContainer
-                  fullName={fullName}
-                  email={email}
+                  fullName={fullName || session.user?.name || ""}
+                  email={email || session.user?.email || ""}
                   phone={phone}
                   selectedCountry={selectedCountry}
                   currency={currency}
