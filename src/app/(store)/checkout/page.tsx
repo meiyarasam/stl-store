@@ -155,10 +155,11 @@ export default function CheckoutPage() {
       }
 
       // 2. Open Razorpay Standard Checkout
+      const isINR = (rzpConfig.currency || currency).toUpperCase() === "INR";
       const options = {
         key: rzpConfig.keyId,
         amount: rzpConfig.amountSubunits,
-        currency: rzpConfig.currency,
+        currency: (rzpConfig.currency || currency).toUpperCase(),
         name: "The Print Factory",
         description: `Order #${order.orderNumber} – Digital 3D Files`,
         order_id: rzpConfig.orderId,
@@ -167,6 +168,13 @@ export default function CheckoutPage() {
           name: fullName,
           email: email,
           contact: phone || undefined,
+        },
+        notes: {
+          platform: "The Print Factory",
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          currency: (rzpConfig.currency || currency).toUpperCase(),
+          customerCountry: selectedCountry,
         },
         theme: {
           color: "#2563eb", // The Print Factory blue
@@ -478,11 +486,24 @@ export default function CheckoutPage() {
                     RZP
                   </div>
                   <div className="min-w-0 flex-1">
-                    <span className="text-xs sm:text-sm font-bold text-zinc-900 block truncate">
-                      Razorpay Standard Checkout
-                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs sm:text-sm font-bold text-zinc-900 truncate">
+                        {currency === "INR" ? "Razorpay Standard Checkout (India)" : `Razorpay Global Checkout (${currency})`}
+                      </span>
+                      {currency !== "INR" ? (
+                        <span className="text-[10px] font-bold bg-amber-100 text-amber-900 px-2 py-0.5 rounded border border-amber-300 shrink-0">
+                          PayPal Active
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-bold bg-emerald-100 text-emerald-900 px-2 py-0.5 rounded border border-emerald-300 shrink-0">
+                          Instant UPI & Cards
+                        </span>
+                      )}
+                    </div>
                     <span className="text-[11px] sm:text-xs text-zinc-500 block truncate">
-                      Credit / Debit Cards, UPI, NetBanking, Dynamic QR
+                      {currency === "INR"
+                        ? "UPI (GPay / PhonePe / Paytm), Debit/Credit Cards, NetBanking"
+                        : "PayPal, International Wallets & Supported Global Methods via Razorpay"}
                     </span>
                   </div>
                 </div>
