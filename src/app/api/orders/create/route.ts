@@ -22,6 +22,13 @@ export async function POST(req: Request) {
 
     const validated = checkoutSchema.parse(body);
 
+    if (validated.currency !== "INR") {
+      return NextResponse.json(
+        { error: "Razorpay only processes domestic INR transactions. Please use PayPal for international orders." },
+        { status: 400 }
+      );
+    }
+
     const userEmail = session.user.email || validated.customerEmail;
     const userId = (session.user as any)?.id || null;
 

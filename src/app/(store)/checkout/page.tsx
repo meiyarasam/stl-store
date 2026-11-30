@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { UPIQRCodeModal } from "@/components/checkout/UPIQRCodeModal";
 import { OrderSummary } from "@/components/checkout/OrderSummary";
+import { PayPalButtonContainer } from "@/components/checkout";
 import {
   ShieldCheck,
   CreditCard,
@@ -92,6 +93,12 @@ export default function CheckoutPage() {
   const handlePayNow = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+
+    // Guard: Razorpay is strictly for INR orders
+    if (currency !== "INR") {
+      setErrorMessage("Please complete payment using the official PayPal checkout button below.");
+      return;
+    }
 
     if (!session?.user) {
       setErrorMessage("Please create an account or sign in before completing your purchase.");
@@ -474,69 +481,86 @@ export default function CheckoutPage() {
               </div>
             </div>
 
-            {/* Payment Method Details */}
-            <div className="pt-3 sm:pt-4 border-t border-zinc-100 space-y-3 w-full">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
-                Authorised Payment Processing
-              </h3>
+            {/* Conditional Payment Gateway Routing */}
+            {currency === "INR" ? (
+              <>
+                <div className="pt-3 sm:pt-4 border-t border-zinc-100 space-y-3 w-full">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                    Authorised Payment Processing
+                  </h3>
 
-              <div className="p-3.5 sm:p-4 rounded-lg border-2 border-zinc-900 bg-zinc-50 flex items-center justify-between gap-2.5 w-full overflow-hidden">
-                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-                  <div className="w-8 h-8 rounded bg-zinc-900 text-white flex items-center justify-center font-bold text-xs shrink-0">
-                    RZP
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs sm:text-sm font-bold text-zinc-900 truncate">
-                        {currency === "INR" ? "Razorpay Standard Checkout (India)" : `Razorpay Global Checkout (${currency})`}
-                      </span>
-                      {currency !== "INR" ? (
-                        <span className="text-[10px] font-bold bg-amber-100 text-amber-900 px-2 py-0.5 rounded border border-amber-300 shrink-0">
-                          PayPal Active
+                  <div className="p-3.5 sm:p-4 rounded-lg border-2 border-zinc-900 bg-zinc-50 flex items-center justify-between gap-2.5 w-full overflow-hidden">
+                    <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                      <div className="w-8 h-8 rounded bg-zinc-900 text-white flex items-center justify-center font-bold text-xs shrink-0">
+                        RZP
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs sm:text-sm font-bold text-zinc-900 truncate">
+                            Razorpay Standard Checkout (India)
+                          </span>
+                          <span className="text-[10px] font-bold bg-emerald-100 text-emerald-900 px-2 py-0.5 rounded border border-emerald-300 shrink-0">
+                            Instant UPI & Cards
+                          </span>
+                        </div>
+                        <span className="text-[11px] sm:text-xs text-zinc-500 block truncate">
+                          UPI (GPay / PhonePe / Paytm), Debit/Credit Cards, NetBanking
                         </span>
-                      ) : (
-                        <span className="text-[10px] font-bold bg-emerald-100 text-emerald-900 px-2 py-0.5 rounded border border-emerald-300 shrink-0">
-                          Instant UPI & Cards
-                        </span>
-                      )}
+                      </div>
                     </div>
-                    <span className="text-[11px] sm:text-xs text-zinc-500 block truncate">
-                      {currency === "INR"
-                        ? "UPI (GPay / PhonePe / Paytm), Debit/Credit Cards, NetBanking"
-                        : "PayPal, International Wallets & Supported Global Methods via Razorpay"}
-                    </span>
+                    <Lock className="w-4 h-4 text-emerald-600 shrink-0" />
                   </div>
                 </div>
-                <Lock className="w-4 h-4 text-emerald-600 shrink-0" />
-              </div>
-            </div>
 
-            {/* Submit Button */}
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              isLoading={isLoading}
-              className="w-full min-h-[48px] text-xs sm:text-sm font-bold shadow-md mt-4 touch-manipulation"
-            >
-              Pay {formatAmount(cartTotal)} & Unlock Downloads
-            </Button>
+                {/* Razorpay Submit Button */}
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  isLoading={isLoading}
+                  className="w-full min-h-[48px] text-xs sm:text-sm font-bold shadow-md mt-4 touch-manipulation"
+                >
+                  Pay {formatAmount(cartTotal)} via Razorpay & Unlock Downloads
+                </Button>
+              </>
+            ) : (
+              <div className="pt-3 sm:pt-4 border-t border-zinc-100 space-y-3 w-full">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                  International Payment Gateway
+                </h3>
+                <PayPalButtonContainer
+                  fullName={fullName}
+                  email={email}
+                  phone={phone}
+                  selectedCountry={selectedCountry}
+                  currency={currency}
+                  cart={cart}
+                  cartTotal={cartTotal}
+                  formatAmount={formatAmount}
+                  clearCart={clearCart}
+                  setErrorMessage={setErrorMessage}
+                  setIsVerifyingPayment={setIsVerifyingPayment}
+                />
+              </div>
+            )}
           </form>
 
-          {/* Fallback Merchant Payment Option */}
-          <div className="pt-3 sm:pt-4 border-t border-zinc-100 text-center w-full">
-            <p className="text-xs text-zinc-500">
-              Need manual payment or personalized link?
-            </p>
-            <a
-              href="https://razorpay.me/@meiyarasan"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-700 hover:text-zinc-950 hover:underline mt-1"
-            >
-              Pay directly via Merchant Profile (meiyarasan) <ExternalLink className="w-3 h-3 shrink-0" />
-            </a>
-          </div>
+          {/* Fallback Merchant Payment Option (INR Only) */}
+          {currency === "INR" && (
+            <div className="pt-3 sm:pt-4 border-t border-zinc-100 text-center w-full">
+              <p className="text-xs text-zinc-500">
+                Need manual payment or personalized link?
+              </p>
+              <a
+                href="https://razorpay.me/@meiyarasan"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-700 hover:text-zinc-950 hover:underline mt-1"
+              >
+                Pay directly via Merchant Profile (meiyarasan) <ExternalLink className="w-3 h-3 shrink-0" />
+              </a>
+            </div>
+          )}
         </div>
 
         {/* Order Review Sidecard Component */}
