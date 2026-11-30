@@ -52,6 +52,32 @@ export const paymentVerifySchema = z.object({
 
 export type PaymentVerifyInput = z.infer<typeof paymentVerifySchema>;
 
+export const paypalCreateOrderSchema = z.object({
+  orderId: z.string().optional(),
+  customerName: z.string().min(2, "Full name is required").optional(),
+  customerEmail: z.string().email("Valid email is required").toLowerCase().optional(),
+  customerPhone: z.string().optional(),
+  customerCountry: z.string().min(2, "Country is required").optional(),
+  currency: z.enum(["INR", "USD", "EUR", "GBP", "CAD", "AUD", "JPY"]).optional(),
+  items: z
+    .array(
+      z.object({
+        productId: z.string(),
+        quantity: z.number().int().positive().default(1),
+      })
+    )
+    .optional(),
+});
+
+export type PaypalCreateOrderInput = z.infer<typeof paypalCreateOrderSchema>;
+
+export const paypalCaptureOrderSchema = z.object({
+  orderId: z.string().min(1, "Order ID is required"),
+  paypalOrderId: z.string().min(1, "PayPal Order ID is required"),
+});
+
+export type PaypalCaptureOrderInput = z.infer<typeof paypalCaptureOrderSchema>;
+
 export const productCreateSchema = z.object({
   title: z.string().min(3, "Title must be at least 3 characters"),
   slug: z.string().min(3, "Slug is required"),

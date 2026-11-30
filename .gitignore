@@ -48,3 +48,11 @@ public/uploads/*
 storage/private/*
 !storage/private/**/.gitkeep
 
+.vercel
+.env*
+
+# Local Backup Files - Never Commit
+database-backups/
+storage-backups/
+SHA256-REPORT.csv
+verify-backup.sql

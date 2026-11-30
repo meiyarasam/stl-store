@@ -264,6 +264,8 @@ model Order {
   razorpayOrderId    String?       @unique
   razorpayPaymentId  String?
   razorpaySignature  String?
+  paypalOrderId      String?       @unique
+  paypalCaptureId    String?
   paymentMethod      String?
   paidAt             DateTime?
   
@@ -278,6 +280,7 @@ model Order {
   @@index([customerEmail])
   @@index([orderNumber])
   @@index([razorpayOrderId])
+  @@index([paypalOrderId])
   @@index([paymentStatus])
 }
 
@@ -304,9 +307,12 @@ model Payment {
   id                String        @id @default(cuid())
   orderId           String
   order             Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  razorpayOrderId   String
-  razorpayPaymentId String        @unique
+  gateway           String        @default("RAZORPAY")
+  razorpayOrderId   String?
+  razorpayPaymentId String?       @unique
   razorpaySignature String?
+  paypalOrderId     String?
+  paypalCaptureId   String?       @unique
   amount            Decimal       @db.Decimal(10, 2)
   currency          String
   status            PaymentStatus @default(PENDING)
@@ -322,6 +328,8 @@ model Payment {
   @@index([orderId])
   @@index([razorpayOrderId])
   @@index([razorpayPaymentId])
+  @@index([paypalOrderId])
+  @@index([paypalCaptureId])
 }
 
 model Download {

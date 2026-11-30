@@ -1,0 +1,134 @@
+import { NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth/authOptions";
+import { paypalCreateOrderSchema } from "@/schemas";
+import { createPendingOrder, attachPaypalOrderId, getOrderById } from "@/lib/database/orders";
+import { createPaypalOrder } from "@/services/paypal.service";
+import { CurrencyCode } from "@/types";
+
+export async function POST(req: Request) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Account required: Please create an account or sign in before initiating payment.",
+        },
+        { status: 401 }
+      );
+    }
+
+    const body = await req.json();
+    const validated = paypalCreateOrderSchema.parse(body);
+
+    let targetOrder: any = null;
+    let internalOrderId = validated.orderId;
+
+    // Case A: Existing internal pending order passed
+    if (internalOrderId) {
+      targetOrder = await getOrderById(internalOrderId);
+      if (!targetOrder) {
+        return NextResponse.json({ error: "Order not found" }, { status: 404 });
+      }
+
+      // Security: Validate ownership
+      const sessionUserEmail = session.user.email?.toLowerCase();
+      const orderUserEmail = targetOrder.customerEmail?.toLowerCase();
+      const sessionUserId = (session.user as any)?.id;
+
+      if (sessionUserId && targetOrder.userId && targetOrder.userId !== sessionUserId) {
+        return NextResponse.json({ error: "Unauthorized access to this order" }, { status: 403 });
+      } else if (orderUserEmail && sessionUserEmail && orderUserEmail !== sessionUserEmail) {
+        return NextResponse.json({ error: "Unauthorized access to this order" }, { status: 403 });
+      }
+
+      // Prevent duplicate processing on already paid orders
+      if (targetOrder.paymentStatus === "PAID") {
+        return NextResponse.json(
+          {
+            error: "Order has already been paid",
+            redirectUrl: `/payment/success?orderId=${targetOrder.id}`,
+          },
+          { status: 400 }
+        );
+      }
+    } else {
+      // Case B: Create new pending order with server-authoritative pricing
+      if (!validated.items || validated.items.length === 0) {
+        return NextResponse.json({ error: "Cart items are required" }, { status: 400 });
+      }
+
+      const currency = validated.currency || "USD";
+      if (currency === "INR") {
+        return NextResponse.json(
+          { error: "INR transactions are processed via Razorpay. PayPal is available for international currencies." },
+          { status: 400 }
+        );
+      }
+
+      const userEmail = session.user.email || validated.customerEmail || "";
+      const userId = (session.user as any)?.id || null;
+
+      const created = await createPendingOrder({
+        userId,
+        customerEmail: userEmail,
+        customerName: validated.customerName || session.user?.name || "Customer",
+        customerPhone: validated.customerPhone,
+        customerCountry: validated.customerCountry || "US",
+        currency: currency as CurrencyCode,
+        items: validated.items,
+      });
+
+      targetOrder = created.order;
+      internalOrderId = created.internalId;
+    }
+
+    // Currency check: PayPal does not process domestic INR payments
+    if ((targetOrder.currency as string).toUpperCase() === "INR") {
+      return NextResponse.json(
+        { error: "INR currency is not supported by PayPal for this store. Please use Razorpay." },
+        { status: 400 }
+      );
+    }
+
+    // Create PayPal v2 Order
+    const paypalOrder = await createPaypalOrder({
+      orderId: targetOrder.id,
+      orderNumber: targetOrder.orderNumber,
+      amount: targetOrder.total,
+      currency: targetOrder.currency as CurrencyCode,
+      items: targetOrder.items.map((i: any) => ({
+        productId: i.productId,
+        productTitle: i.productTitle,
+        unitPrice: Number(i.unitPrice),
+        quantity: i.quantity,
+      })),
+    });
+
+    // Attach paypalOrderId to database order
+    await attachPaypalOrderId(targetOrder.id, paypalOrder.id);
+
+    return NextResponse.json({
+      success: true,
+      orderId: targetOrder.id,
+      orderNumber: targetOrder.orderNumber,
+      paypalOrderId: paypalOrder.id,
+      amount: targetOrder.total,
+      currency: targetOrder.currency,
+    });
+  } catch (err: any) {
+    if (err?.errors) {
+      return NextResponse.json(
+        { error: err.errors[0]?.message || "Validation error" },
+        { status: 400 }
+      );
+    }
+
+    console.error("POST /api/payments/paypal/create error:", err);
+    return NextResponse.json(
+      { error: err.message || "Failed to create PayPal order" },
+      { status: 500 }
+    );
+  }
+}

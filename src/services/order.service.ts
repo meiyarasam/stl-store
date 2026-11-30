@@ -205,16 +205,43 @@ export async function attachRazorpayOrderId(orderId: string, razorpayOrderId: st
   }
 }
 
+export async function attachPaypalOrderId(orderId: string, paypalOrderId: string) {
+  const dbOnline = await isDatabaseReachable();
+  if (dbOnline) {
+    try {
+      await prisma.order.update({
+        where: { id: orderId },
+        data: { paypalOrderId },
+      });
+      return;
+    } catch (err) {
+      console.warn("attachPaypalOrderId error:", err);
+    }
+  }
+
+  const local = getLocalDevOrder(orderId);
+  if (local) {
+    (local as any).paypalOrderId = paypalOrderId;
+    saveLocalDevOrder(local);
+  }
+}
+
 export async function markOrderPaidAndGenerateDownloads({
   orderId,
   razorpayPaymentId,
   razorpaySignature,
+  paypalOrderId,
+  paypalCaptureId,
   paymentMethod = "Razorpay",
+  gateway = "RAZORPAY",
 }: {
   orderId: string;
-  razorpayPaymentId: string;
-  razorpaySignature: string;
+  razorpayPaymentId?: string;
+  razorpaySignature?: string;
+  paypalOrderId?: string;
+  paypalCaptureId?: string;
   paymentMethod?: string;
+  gateway?: "RAZORPAY" | "PAYPAL";
 }): Promise<OrderDTO | null> {
   const dbOnline = await isDatabaseReachable();
 
@@ -238,16 +265,21 @@ export async function markOrderPaidAndGenerateDownloads({
           return getOrderById(order.id);
         }
 
+        const updateData: any = {
+          paymentStatus: "PAID",
+          orderStatus: "COMPLETED",
+          paymentMethod,
+          paidAt: new Date(),
+        };
+
+        if (razorpayPaymentId) updateData.razorpayPaymentId = razorpayPaymentId;
+        if (razorpaySignature) updateData.razorpaySignature = razorpaySignature;
+        if (paypalOrderId) updateData.paypalOrderId = paypalOrderId;
+        if (paypalCaptureId) updateData.paypalCaptureId = paypalCaptureId;
+
         const updatedOrder = await prisma.order.update({
           where: { id: orderId },
-          data: {
-            paymentStatus: "PAID",
-            orderStatus: "COMPLETED",
-            razorpayPaymentId,
-            razorpaySignature,
-            paymentMethod,
-            paidAt: new Date(),
-          },
+          data: updateData,
           include: {
             items: {
               include: {
@@ -287,15 +319,20 @@ export async function markOrderPaidAndGenerateDownloads({
         const paymentOp = prisma.payment.create({
           data: {
             orderId: updatedOrder.id,
-            razorpayOrderId: updatedOrder.razorpayOrderId || "manual_order",
-            razorpayPaymentId,
-            razorpaySignature,
+            gateway: gateway || (paypalCaptureId ? "PAYPAL" : "RAZORPAY"),
+            razorpayOrderId: updatedOrder.razorpayOrderId || null,
+            razorpayPaymentId: razorpayPaymentId || null,
+            razorpaySignature: razorpaySignature || null,
+            paypalOrderId: paypalOrderId || updatedOrder.paypalOrderId || null,
+            paypalCaptureId: paypalCaptureId || null,
             amount: updatedOrder.total,
             currency: updatedOrder.currency,
             status: "PAID",
             paymentMethod,
           },
-        }).catch(() => {});
+        }).catch((err) => {
+          console.warn("Payment recording notice:", err);
+        });
 
         // Await all writes concurrently
         await Promise.all([paymentOp, ...downloadOps]);
@@ -318,8 +355,10 @@ export async function markOrderPaidAndGenerateDownloads({
           orderStatus: "COMPLETED",
           razorpayOrderId: updatedOrder.razorpayOrderId,
           razorpayPaymentId: updatedOrder.razorpayPaymentId,
+          paypalOrderId: updatedOrder.paypalOrderId,
+          paypalCaptureId: updatedOrder.paypalCaptureId,
           paymentMethod: updatedOrder.paymentMethod,
-          paidAt: updatedOrder.paidAt?.toISOString() || null,
+          paidAt: updatedOrder.paidAt ? updatedOrder.paidAt.toISOString() : null,
           createdAt: updatedOrder.createdAt.toISOString(),
           items: updatedOrder.items.map((i: any) => ({
             id: i.id,
@@ -334,7 +373,7 @@ export async function markOrderPaidAndGenerateDownloads({
         };
       }
     } catch (err) {
-      console.warn("markOrderPaid database error:", err);
+      console.warn("Prisma payment update notice:", err);
     }
   }
 
@@ -343,7 +382,9 @@ export async function markOrderPaidAndGenerateDownloads({
   if (localOrder) {
     localOrder.paymentStatus = "PAID";
     localOrder.orderStatus = "COMPLETED";
-    localOrder.razorpayPaymentId = razorpayPaymentId;
+    if (razorpayPaymentId) localOrder.razorpayPaymentId = razorpayPaymentId;
+    if (paypalOrderId) (localOrder as any).paypalOrderId = paypalOrderId;
+    if (paypalCaptureId) (localOrder as any).paypalCaptureId = paypalCaptureId;
     localOrder.paymentMethod = paymentMethod;
     saveLocalDevOrder(localOrder);
 

@@ -119,6 +119,8 @@ export interface OrderDTO {
   orderStatus: OrderStatusType;
   razorpayOrderId?: string | null;
   razorpayPaymentId?: string | null;
+  paypalOrderId?: string | null;
+  paypalCaptureId?: string | null;
   paymentMethod?: string | null;
   paidAt?: string | null;
   createdAt: string;
