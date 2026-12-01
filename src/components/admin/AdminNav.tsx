@@ -2,8 +2,8 @@
 
 import React from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { usePathname } from "next/navigation";
+import { SafeImage } from "@/components/common/SafeImage";
 import {
   LayoutDashboard,
   BarChart3,
@@ -46,12 +46,15 @@ export function AdminNav() {
             </Link>
             <div className="h-4 w-px bg-zinc-800 shrink-0" />
             <div className="flex items-center gap-2 shrink-0">
-              <div className="w-6 h-6 sm:w-7 sm:h-7 rounded overflow-hidden bg-white p-0.5 shrink-0">
-                <Image
+              <div className="relative w-6 h-6 sm:w-7 sm:h-7 rounded overflow-hidden bg-white p-0.5 shrink-0">
+                <SafeImage
                   src="/images/logo.png"
+                  fallbackSrc="/images/logo.jpg"
                   alt="The Print Factory"
                   width={28}
                   height={28}
+                  sizes="28px"
+                  loading="eager"
                   className="object-contain"
                 />
               </div>

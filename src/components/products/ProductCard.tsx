@@ -2,14 +2,13 @@
 
 import React from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { ProductDTO } from "@/types";
 import { useStore } from "@/context/StoreContext";
 import { ShoppingBag, Zap, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { SafeImage } from "@/components/common/SafeImage";
 
 interface ProductCardProps {
   product: ProductDTO;
@@ -47,10 +46,12 @@ export const ProductCard = React.memo(function ProductCard({ product }: ProductC
     <div className="group flex flex-col bg-white rounded-xl border border-zinc-200 overflow-hidden hover:shadow-lg transition-all duration-200">
       {/* Product Image Link */}
       <Link href={`/products/${product.slug}`} className="relative aspect-[4/3] w-full overflow-hidden bg-zinc-100">
-        <Image
+        <SafeImage
           src={primaryImg}
+          fallbackSrc="/images/logo.png"
           alt={product.title}
           fill
+          loading="lazy"
           sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
           className="object-cover group-hover:scale-105 transition-transform duration-300"
         />

@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import Image from "next/image";
 import { ProductImageItem } from "@/types";
+import { SafeImage } from "@/components/common/SafeImage";
 
 interface ProductGalleryProps {
   images: ProductImageItem[];
@@ -31,8 +31,9 @@ export function ProductGallery({ images, title }: ProductGalleryProps) {
     <div className="space-y-4">
       {/* Main Image Display */}
       <div className="relative aspect-[4/3] w-full rounded-xl overflow-hidden bg-zinc-100 border border-zinc-200 shadow-sm">
-        <Image
+        <SafeImage
           src={currentImage.url}
+          fallbackSrc="/images/logo.png"
           alt={currentImage.altText || title}
           fill
           priority
@@ -59,10 +60,12 @@ export function ProductGallery({ images, title }: ProductGalleryProps) {
                   : "border-zinc-200 hover:border-zinc-400 opacity-70 hover:opacity-100"
               }`}
             >
-              <Image
+              <SafeImage
                 src={img.url}
+                fallbackSrc="/images/logo.png"
                 alt={img.altText || `${title} preview ${idx + 1}`}
                 fill
+                loading="lazy"
                 sizes="80px"
                 className="object-cover"
               />

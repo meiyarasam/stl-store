@@ -23,10 +23,10 @@ import {
   Folder,
 } from "lucide-react";
 import Link from "next/link";
-import Image from "next/image";
 import JSZip from "jszip";
 import { uploadFileToStorage } from "@/lib/storage/clientUpload";
 import { safeFetchJson } from "@/lib/api/safeFetch";
+import { SafeImage } from "@/components/common/SafeImage";
 
 export default function NewProductPage() {
   const router = useRouter();
@@ -977,10 +977,12 @@ export default function NewProductPage() {
                 /* Active Image Uploaded Preview Card */
                 <div className="bg-white border border-emerald-300 rounded-xl p-4 flex flex-col sm:flex-row items-center gap-4 shadow-2xs">
                   <div className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-lg overflow-hidden bg-zinc-100 border border-zinc-200 shrink-0 shadow-xs">
-                    <Image
+                    <SafeImage
                       src={localImagePreview || imageUrl}
+                      fallbackSrc="/images/logo.png"
                       alt="Uploaded Product Preview"
                       fill
+                      sizes="128px"
                       unoptimized
                       className="object-cover"
                     />

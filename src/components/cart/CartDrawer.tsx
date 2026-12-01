@@ -2,11 +2,11 @@
 
 import React from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { useSession } from "next-auth/react";
 import { useStore } from "@/context/StoreContext";
 import { X, Trash2, ArrowRight, ShoppingBag, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { SafeImage } from "@/components/common/SafeImage";
 
 export function CartDrawer() {
   const { data: session } = useSession();
@@ -71,8 +71,9 @@ export function CartDrawer() {
                   return (
                     <div key={item.product.id} className="py-3.5 sm:py-4 flex gap-3 sm:gap-4 items-start">
                       <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-lg overflow-hidden bg-zinc-100 border border-zinc-200 shrink-0">
-                        <Image
+                        <SafeImage
                           src={primaryImg}
+                          fallbackSrc="/images/logo.png"
                           alt={item.product.title}
                           fill
                           sizes="80px"

@@ -2,10 +2,10 @@
 
 import React from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { useStore } from "@/context/StoreContext";
 import { Trash2, ArrowRight, ShoppingBag, ArrowLeft } from "lucide-react";
 import { CartSummary } from "@/components/cart/CartSummary";
+import { SafeImage } from "@/components/common/SafeImage";
 
 export default function CartPage() {
   const { cart, removeFromCart, clearCart, cartTotal, formatAmount, currency, getProductPrice } = useStore();
@@ -57,8 +57,9 @@ export default function CartPage() {
               <div key={item.product.id} className="p-3.5 sm:p-6 flex flex-col sm:flex-row gap-4 sm:gap-5 items-start sm:items-center justify-between w-full">
                 <div className="flex gap-3 sm:gap-4 items-center flex-1 min-w-0 w-full sm:w-auto">
                   <div className="relative w-16 h-16 sm:w-20 sm:h-20 rounded-lg overflow-hidden bg-zinc-100 border border-zinc-200 shrink-0">
-                    <Image
+                    <SafeImage
                       src={primaryImg}
+                      fallbackSrc="/images/logo.png"
                       alt={item.product.title}
                       fill
                       sizes="80px"

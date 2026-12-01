@@ -1,8 +1,8 @@
 import React from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { getAllCategories } from "@/lib/database/categories";
-import { ArrowRight, Layers } from "lucide-react";
+import { ArrowRight } from "lucide-react";
+import { SafeImage } from "@/components/common/SafeImage";
 
 export const revalidate = 300;
 
@@ -35,10 +35,12 @@ export default async function CategoriesPage() {
             className="group flex flex-col bg-white rounded-xl border border-zinc-200 overflow-hidden hover:shadow-lg transition-all duration-200"
           >
             <div className="relative aspect-[16/10] w-full overflow-hidden bg-zinc-100">
-              <Image
+              <SafeImage
                 src={cat.image}
+                fallbackSrc="/images/logo.png"
                 alt={cat.name}
                 fill
+                loading="lazy"
                 sizes="(max-width: 640px) 100vw, 33vw"
                 className="object-cover group-hover:scale-105 transition-transform duration-300"
               />

@@ -2,9 +2,9 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import dynamic from "next/dynamic";
 import { DashboardMetrics } from "@/components/admin/DashboardMetrics";
+import { SafeImage } from "@/components/common/SafeImage";
 
 const AnalyticsCharts = dynamic(
   () => import("@/components/admin/AnalyticsCharts").then((m) => m.AnalyticsCharts),
@@ -171,7 +171,7 @@ export function AdminDashboardClient({ initialAnalytics }: AdminDashboardClientP
                     <div className="flex items-center gap-3 min-w-0">
                       {p.imageUrl ? (
                         <div className="relative w-10 h-10 rounded-lg overflow-hidden bg-zinc-100 flex-shrink-0 border border-zinc-200">
-                          <Image src={p.imageUrl} alt={p.title} fill sizes="40px" className="object-cover" />
+                          <SafeImage src={p.imageUrl} fallbackSrc="/images/logo.png" alt={p.title} fill sizes="40px" className="object-cover" />
                         </div>
                       ) : (
                         <div className="w-10 h-10 rounded-lg bg-zinc-100 border border-zinc-200 flex items-center justify-center text-zinc-400 flex-shrink-0">

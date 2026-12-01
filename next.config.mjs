@@ -1,3 +1,12 @@
+const supabaseHostname = (() => {
+  try {
+    const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    return rawUrl ? new URL(rawUrl).hostname : "nwndbqktwvrqwaikzuwc.supabase.co";
+  } catch {
+    return "nwndbqktwvrqwaikzuwc.supabase.co";
+  }
+})();
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   experimental: {
@@ -9,11 +18,12 @@ const nextConfig = {
     remotePatterns: [
       {
         protocol: "https",
-        hostname: "**",
+        hostname: supabaseHostname,
+        pathname: "/storage/v1/object/public/**",
       },
       {
-        protocol: "http",
-        hostname: "**",
+        protocol: "https",
+        hostname: "images.unsplash.com",
       },
     ],
   },

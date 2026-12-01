@@ -2,10 +2,10 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { Eye, Edit, Trash2, Check, AlertCircle, CheckCircle2, Loader2, X, Plus, Search } from "lucide-react";
 import { ProductDTO } from "@/types";
 import { safeFetchJson } from "@/lib/api/safeFetch";
+import { SafeImage } from "@/components/common/SafeImage";
 
 interface AdminProductsTableProps {
   initialProducts: ProductDTO[];
@@ -204,8 +204,9 @@ export function AdminProductsTable({ initialProducts }: AdminProductsTableProps)
                         <div className="flex items-center gap-3">
                           <div className="relative w-12 h-12 rounded-lg overflow-hidden bg-zinc-100 flex-shrink-0 border border-zinc-200 shadow-2xs">
                             {primaryImg ? (
-                              <Image
+                              <SafeImage
                                 src={primaryImg}
+                                fallbackSrc="/images/logo.png"
                                 alt={p.title}
                                 fill
                                 sizes="48px"
@@ -331,10 +332,12 @@ export function AdminProductsTable({ initialProducts }: AdminProductsTableProps)
             <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 flex items-center gap-3">
               <div className="relative w-12 h-12 rounded-lg bg-zinc-200 overflow-hidden flex-shrink-0">
                 {productToDelete.images?.[0]?.url ? (
-                  <Image
+                  <SafeImage
                     src={productToDelete.images[0].url}
+                    fallbackSrc="/images/logo.png"
                     alt={productToDelete.title}
                     fill
+                    sizes="48px"
                     className="object-cover"
                   />
                 ) : (

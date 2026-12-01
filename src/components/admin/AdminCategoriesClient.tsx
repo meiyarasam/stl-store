@@ -2,10 +2,10 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { Eye, EyeOff, CheckCircle2, AlertCircle, Loader2, X, Layers, ShieldAlert } from "lucide-react";
 import { CategoryDTO } from "@/types";
 import { safeFetchJson } from "@/lib/api/safeFetch";
+import { SafeImage } from "@/components/common/SafeImage";
 
 interface AdminCategoriesClientProps {
   initialCategories: CategoryDTO[];
@@ -165,8 +165,9 @@ export function AdminCategoriesClient({ initialCategories }: AdminCategoriesClie
               <div className="space-y-3">
                 {/* Category Preview Image */}
                 <div className="relative aspect-[16/9] w-full rounded-lg overflow-hidden bg-zinc-100 border border-zinc-200/80">
-                  <Image
+                  <SafeImage
                     src={c.image || "/images/logo.png"}
+                    fallbackSrc="/images/logo.png"
                     alt={c.name}
                     fill
                     sizes="(max-width: 768px) 100vw, 33vw"

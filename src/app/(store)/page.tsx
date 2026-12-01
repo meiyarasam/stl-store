@@ -1,8 +1,8 @@
 import React from "react";
 import Link from "next/link";
-import Image from "next/image";
 import { getHomepageData } from "@/lib/database/products";
 import { ProductGrid } from "@/components/products/ProductGrid";
+import { SafeImage } from "@/components/common/SafeImage";
 import {
   ArrowRight,
   ShieldCheck,
@@ -100,8 +100,9 @@ export default async function HomePage() {
             <div className="lg:col-span-5 hidden lg:block">
               <div className="relative rounded-2xl bg-white border border-zinc-200/90 shadow-xl overflow-hidden p-3 transition-transform hover:-translate-y-1 duration-300">
                 <div className="relative aspect-[4/3] rounded-xl overflow-hidden bg-zinc-100">
-                  <Image
+                  <SafeImage
                     src="https://images.unsplash.com/photo-1615655406736-b37c4fabf923?auto=format&fit=crop&w=1000&q=80"
+                    fallbackSrc="/images/logo.png"
                     alt="Precision 3D Printed Design Showcase"
                     fill
                     priority
@@ -160,10 +161,12 @@ export default async function HomePage() {
                 className="group relative rounded-xl overflow-hidden border border-zinc-200 bg-white hover:shadow-md transition-all duration-200"
               >
                 <div className="relative aspect-[16/9] w-full overflow-hidden bg-zinc-100">
-                  <Image
+                  <SafeImage
                     src={cat.image}
+                    fallbackSrc="/images/logo.png"
                     alt={cat.name}
                     fill
+                    loading="lazy"
                     sizes="(max-width: 640px) 100vw, 33vw"
                     className="object-cover group-hover:scale-105 transition-transform duration-300"
                   />

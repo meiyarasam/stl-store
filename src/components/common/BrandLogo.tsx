@@ -1,7 +1,7 @@
 import React from "react";
-import Image from "next/image";
 import Link from "next/link";
 import { BRAND } from "@/config/brand";
+import { SafeImage } from "@/components/common/SafeImage";
 
 interface BrandLogoProps {
   size?: "sm" | "md" | "lg" | "xl";
@@ -34,12 +34,14 @@ export function BrandLogo({
   const content = (
     <div className={`flex items-center gap-2 sm:gap-2.5 shrink-0 ${className}`}>
       <div className="relative shrink-0 overflow-hidden rounded-md bg-white border border-zinc-200/80 shadow-xs p-0.5">
-        <Image
+        <SafeImage
           src={BRAND.logoUrl}
+          fallbackSrc={BRAND.logoSquare}
           alt={BRAND.name}
           width={img}
           height={img}
           sizes="36px"
+          loading="eager"
           className="object-contain w-7 h-7 sm:w-9 sm:h-9"
         />
       </div>
