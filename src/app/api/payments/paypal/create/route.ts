@@ -92,12 +92,21 @@ export async function POST(req: Request) {
       );
     }
 
+    // Derive active site origin so return_url matches localhost, Vercel preview, or production domain
+    let requestOrigin: string | undefined;
+    try {
+      requestOrigin = req.headers.get("origin") || new URL(req.url).origin;
+    } catch {
+      requestOrigin = undefined;
+    }
+
     // Create PayPal v2 Order
     const paypalOrder = await createPaypalOrder({
       orderId: targetOrder.id,
       orderNumber: targetOrder.orderNumber,
       amount: targetOrder.total,
       currency: targetOrder.currency as CurrencyCode,
+      origin: requestOrigin,
       items: targetOrder.items.map((i: any) => ({
         productId: i.productId,
         productTitle: i.productTitle,
@@ -114,6 +123,7 @@ export async function POST(req: Request) {
       orderId: targetOrder.id,
       orderNumber: targetOrder.orderNumber,
       paypalOrderId: paypalOrder.id,
+      approveUrl: paypalOrder.approveUrl,
       amount: targetOrder.total,
       currency: targetOrder.currency,
     });

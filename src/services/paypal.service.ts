@@ -6,6 +6,7 @@ export interface CreatePaypalOrderInput {
   orderNumber: string;
   amount: number;
   currency: CurrencyCode;
+  origin?: string;
   items: {
     productId: string;
     productTitle: string;
@@ -17,6 +18,7 @@ export interface CreatePaypalOrderInput {
 export interface PaypalOrderResult {
   id: string;
   status: string;
+  approveUrl?: string;
   links?: { href: string; rel: string; method: string }[];
 }
 
@@ -39,9 +41,9 @@ export async function createPaypalOrder(input: CreatePaypalOrderInput): Promise<
     throw new Error("PayPal is not configured. Missing PAYPAL_CLIENT_ID or PAYPAL_CLIENT_SECRET.");
   }
 
-  const { orderId, orderNumber, amount, currency, items } = input;
+  const { orderId, orderNumber, amount, currency, origin, items } = input;
   const formattedAmount = amount.toFixed(2);
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const appUrl = origin || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
 
   // Compute breakdown item total
   let itemSum = 0;
@@ -83,7 +85,7 @@ export async function createPaypalOrder(input: CreatePaypalOrderInput): Promise<
       brand_name: "The Print Factory",
       landing_page: "NO_PREFERENCE",
       user_action: "PAY_NOW",
-      return_url: `${appUrl}/payment/success?orderId=${orderId}`,
+      return_url: `${appUrl}/payment/paypal-return?orderId=${encodeURIComponent(orderId)}`,
       cancel_url: `${appUrl}/checkout?canceled=true`,
     },
   };
@@ -104,9 +106,14 @@ export async function createPaypalOrder(input: CreatePaypalOrderInput): Promise<
     throw new Error(`PayPal order creation failed: ${errorDetails}`);
   }
 
+  const approveLink = response.data.links?.find(
+    (l: any) => l.rel === "approve" || l.rel === "payer-action"
+  );
+
   return {
     id: response.data.id,
     status: response.data.status,
+    approveUrl: approveLink?.href,
     links: response.data.links,
   };
 }
