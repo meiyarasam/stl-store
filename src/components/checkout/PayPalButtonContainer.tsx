@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState, useCallback } from "react";
+import React, { useRef, useState, useCallback, useEffect } from "react";
 import {
   PayPalProvider,
   PayPalOneTimePaymentButton,
@@ -8,6 +8,9 @@ import {
   INSTANCE_LOADING_STATE,
 } from "@paypal/react-paypal-js/sdk-v6";
 import { ShieldCheck, AlertCircle, Loader2, RefreshCw } from "lucide-react";
+
+const PAYPAL_COMPONENTS: ["paypal-payments"] = ["paypal-payments"];
+const SUPPORTED_PAYPAL_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "JPY"];
 
 interface PayPalButtonContainerProps {
   fullName: string;
@@ -30,7 +33,30 @@ interface InnerCheckoutProps {
   handleError: (err: any) => void;
   isProcessing: boolean;
   onRetry: () => void;
+  onSdkStatusChange: (hasError: boolean) => void;
   currency: string;
+}
+
+/**
+ * Resets PayPal v6 SDK's poisoned pixel-proxy singleton promise and removes any stale
+ * messaging-pixel iframe so a subsequent createInstance() can genuinely re-establish
+ * the postMessage handshake without reloading the page or re-registering custom elements.
+ */
+function resetFailedPayPalPixelState(): boolean {
+  if (typeof window === "undefined") return false;
+
+  // Remove stale hidden pixel iframe(s) left by a failed or timed-out initialization
+  document.querySelectorAll("#paypal-messaging-pixel").forEach((el) => el.remove());
+
+  const sdkGlobal = (window as any).__paypal_sdk__;
+  const pixelDep = sdkGlobal?.v6?.dependencies?.["@paypalcorp/web-sdk-pixel"];
+
+  if (typeof pixelDep?.setSetupApiProxyPromise === "function") {
+    pixelDep.setSetupApiProxyPromise(undefined);
+    return true;
+  }
+
+  return false;
 }
 
 /**
@@ -44,12 +70,17 @@ function PayPalCheckoutInner({
   handleError,
   isProcessing,
   onRetry,
+  onSdkStatusChange,
   currency,
 }: InnerCheckoutProps) {
   const { loadingStatus, error: sdkError, isHydrated } = usePayPal();
 
   const isPending = loadingStatus === INSTANCE_LOADING_STATE.PENDING || !isHydrated;
   const isRejected = loadingStatus === INSTANCE_LOADING_STATE.REJECTED || sdkError !== null;
+
+  useEffect(() => {
+    onSdkStatusChange(isRejected);
+  }, [isRejected, onSdkStatusChange]);
 
   if (isPending) {
     return (
@@ -63,15 +94,24 @@ function PayPalCheckoutInner({
   }
 
   if (isRejected) {
+    const rawMsg =
+      sdkError?.message ||
+      "Failed to initialize PayPal component. Please check your network and retry.";
+    const isPixelHandshakeFailure =
+      rawMsg.includes("pixelReady") || rawMsg.includes("postMessage");
+
     return (
-      <div className="w-full p-3.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs space-y-2">
+      <div className="w-full p-3.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs space-y-2.5">
         <div className="flex items-start gap-2">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-          <div className="flex-1 space-y-0.5">
+          <div className="flex-1 space-y-1">
             <p className="font-semibold text-red-900">PayPal Checkout Unavailable</p>
-            <p className="text-[11px] text-red-700 leading-relaxed">
-              {sdkError?.message || "Failed to initialize PayPal component. Please check your network and retry."}
-            </p>
+            <p className="text-[11px] text-red-700 leading-relaxed font-mono">{rawMsg}</p>
+            {isPixelHandshakeFailure && (
+              <p className="text-[11px] text-red-700/90 leading-relaxed">
+                PayPal&apos;s security frame could not complete its handshake. If this persists after retrying, please temporarily disable ad/privacy blockers for paypal.com or allow third-party frames in your browser.
+              </p>
+            )}
           </div>
         </div>
         <button
@@ -123,54 +163,95 @@ export function PayPalButtonContainer({
   const [internalOrderId, setInternalOrderId] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const orderIdRef = useRef<string | null>(null);
+  const hasSdkErrorRef = useRef<boolean>(false);
 
-  const clientId = process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID || "";
-  
+  // Keep latest checkout props in a ref so PayPal session callbacks remain referentially stable
+  // and never cause PayPalProvider or PayPalOneTimePaymentButton to re-create SDK sessions on input changes.
+  const latestPropsRef = useRef({
+    fullName,
+    email,
+    phone,
+    selectedCountry,
+    currency,
+    cart,
+    clearCart,
+    setErrorMessage,
+    setIsVerifyingPayment,
+  });
+  latestPropsRef.current = {
+    fullName,
+    email,
+    phone,
+    selectedCountry,
+    currency,
+    cart,
+    clearCart,
+    setErrorMessage,
+    setIsVerifyingPayment,
+  };
+
+  const clientId = (process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID || "").trim();
+
   // Normalize environment: PayPal JS SDK v6 strictly expects "production" or "sandbox"
   const rawEnv = (process.env.NEXT_PUBLIC_PAYPAL_ENVIRONMENT || "").toLowerCase().trim();
   const isProduction = rawEnv === "production" || rawEnv === "live";
   const environment: "production" | "sandbox" = isProduction ? "production" : "sandbox";
 
+  const handleSdkStatusChange = useCallback((hasError: boolean) => {
+    hasSdkErrorRef.current = hasError;
+  }, []);
+
+  // Clean up poisoned pixel state if unmounted while in an error state
+  useEffect(() => {
+    return () => {
+      if (hasSdkErrorRef.current) {
+        resetFailedPayPalPixelState();
+      }
+    };
+  }, []);
+
   const handleRetry = useCallback(() => {
-    setErrorMessage(null);
+    latestPropsRef.current.setErrorMessage(null);
+    setIsProcessing(false);
+
+    const hasWindowPaypal = typeof window !== "undefined" && Boolean((window as any).paypal);
+    if (hasWindowPaypal) {
+      const resetSucceeded = resetFailedPayPalPixelState();
+      if (!resetSucceeded && typeof window !== "undefined") {
+        // Fallback only if PayPal core is already poisoned and does not expose proxy reset
+        window.location.reload();
+        return;
+      }
+    }
+
     setRetryKey((prev) => prev + 1);
-  }, [setErrorMessage]);
+  }, []);
 
-  if (!clientId) {
-    return (
-      <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-2">
-        <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
-        <span>PayPal is temporarily unavailable. Missing NEXT_PUBLIC_PAYPAL_CLIENT_ID configuration.</span>
-      </div>
-    );
-  }
+  const handleCreateOrder = useCallback(async (): Promise<{ orderId: string }> => {
+    const {
+      fullName: name,
+      email: mail,
+      phone: tel,
+      selectedCountry: countryCode,
+      currency: activeCurrency,
+      cart: items,
+      setErrorMessage: setErr,
+    } = latestPropsRef.current;
 
-  // Validate currency support for PayPal
-  const isSupportedCurrency = ["USD", "EUR", "GBP", "CAD", "AUD", "JPY"].includes(currency.toUpperCase());
-  if (!isSupportedCurrency) {
-    return (
-      <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
-        <AlertCircle className="w-4 h-4 shrink-0" />
-        <span>Currency {currency} is not supported by PayPal. Please select a supported international currency.</span>
-      </div>
-    );
-  }
+    setErr(null);
 
-  const handleCreateOrder = async (): Promise<{ orderId: string }> => {
-    setErrorMessage(null);
-
-    const trimmedName = fullName.trim();
-    const trimmedEmail = email.trim();
+    const trimmedName = name.trim();
+    const trimmedEmail = mail.trim();
 
     if (!trimmedName || !trimmedEmail) {
       const err = "Please enter your name and email address before proceeding with PayPal.";
-      setErrorMessage(err);
+      setErr(err);
       throw new Error(err);
     }
 
-    if (cart.length === 0) {
+    if (items.length === 0) {
       const err = "Your cart is empty.";
-      setErrorMessage(err);
+      setErr(err);
       throw new Error(err);
     }
 
@@ -183,10 +264,10 @@ export function PayPalButtonContainer({
         body: JSON.stringify({
           customerName: trimmedName,
           customerEmail: trimmedEmail,
-          customerPhone: phone?.trim() || undefined,
-          customerCountry: selectedCountry,
-          currency,
-          items: cart.map((i) => ({
+          customerPhone: tel?.trim() || undefined,
+          customerCountry: countryCode,
+          currency: activeCurrency,
+          items: items.map((i) => ({
             productId: i.product.id,
             quantity: i.quantity,
           })),
@@ -207,22 +288,28 @@ export function PayPalButtonContainer({
       };
     } catch (err: any) {
       console.error("PayPal order creation error:", err);
-      setErrorMessage(err.message || "Failed to initiate PayPal checkout.");
+      setErr(err.message || "Failed to initiate PayPal checkout.");
       setIsProcessing(false);
       throw err;
     }
-  };
+  }, []);
 
-  const handleApprove = async (data: { orderId: string }) => {
-    setIsVerifyingPayment(true);
+  const handleApprove = useCallback(async (data: { orderId: string }) => {
+    const {
+      clearCart: onClearCart,
+      setErrorMessage: setErr,
+      setIsVerifyingPayment: setVerifying,
+    } = latestPropsRef.current;
+
+    setVerifying(true);
     setIsProcessing(true);
-    setErrorMessage(null);
+    setErr(null);
 
     const targetOrderId = orderIdRef.current || internalOrderId;
 
     if (!targetOrderId) {
-      setErrorMessage("Order reference was lost. Please check your account or contact support.");
-      setIsVerifyingPayment(false);
+      setErr("Order reference was lost. Please check your account or contact support.");
+      setVerifying(false);
       setIsProcessing(false);
       return;
     }
@@ -243,27 +330,47 @@ export function PayPalButtonContainer({
         throw new Error(captureData.error || "PayPal payment verification failed");
       }
 
-      clearCart();
+      onClearCart();
       window.location.replace(captureData.redirectUrl);
     } catch (err: any) {
       console.error("PayPal capture error:", err);
-      setErrorMessage(err.message || "Payment verification failed. Please try again or contact support.");
-      setIsVerifyingPayment(false);
+      setErr(err.message || "Payment verification failed. Please try again or contact support.");
+      setVerifying(false);
       setIsProcessing(false);
     }
-  };
+  }, [internalOrderId]);
 
-  const handleCancel = () => {
+  const handleCancel = useCallback(() => {
     setIsProcessing(false);
-  };
+  }, []);
 
-  const handleError = (err: any) => {
+  const handleError = useCallback((err: any) => {
     console.error("PayPal component error:", err);
     if (err?.message && !err.message.includes("closed")) {
-      setErrorMessage(err.message);
+      latestPropsRef.current.setErrorMessage(err.message);
     }
     setIsProcessing(false);
-  };
+  }, []);
+
+  if (!clientId) {
+    return (
+      <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-2">
+        <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+        <span>PayPal is temporarily unavailable. Missing NEXT_PUBLIC_PAYPAL_CLIENT_ID configuration.</span>
+      </div>
+    );
+  }
+
+  // Validate currency support for PayPal
+  const isSupportedCurrency = SUPPORTED_PAYPAL_CURRENCIES.includes(currency.toUpperCase());
+  if (!isSupportedCurrency) {
+    return (
+      <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+        <AlertCircle className="w-4 h-4 shrink-0" />
+        <span>Currency {currency} is not supported by PayPal. Please select a supported international currency.</span>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3 w-full">
@@ -287,13 +394,15 @@ export function PayPalButtonContainer({
           Pay securely using your PayPal balance, linked bank account, or debit/credit card. Downloads are unlocked immediately upon approval.
         </p>
 
-        {/* PayPal SDK v6 Provider & Smart Button */}
+        {/* PayPal SDK v6 Provider & Smart Button:
+            Key intentionally excludes currency so switching between international currencies
+            never unmounts PayPalProvider or creates duplicate SDK instances. */}
         <div className="pt-1 w-full min-h-[50px] relative">
           <PayPalProvider
-            key={`paypal-${currency}-${clientId}-${environment}-${retryKey}`}
+            key={`paypal-${clientId}-${environment}-${retryKey}`}
             clientId={clientId}
             environment={environment}
-            components={["paypal-payments"]}
+            components={PAYPAL_COMPONENTS}
             pageType="checkout"
           >
             <PayPalCheckoutInner
@@ -303,6 +412,7 @@ export function PayPalButtonContainer({
               handleError={handleError}
               isProcessing={isProcessing}
               onRetry={handleRetry}
+              onSdkStatusChange={handleSdkStatusChange}
               currency={currency}
             />
           </PayPalProvider>
