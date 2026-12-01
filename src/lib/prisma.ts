@@ -19,7 +19,7 @@ export default prisma;
 let lastProbeTime = 0;
 let lastProbeResult = false;
 let inFlightProbe: Promise<boolean> | null = null;
-const PROBE_CACHE_TTL = 30000; // Cache reachability for 30s to avoid redundant round trips
+const PROBE_CACHE_TTL = 300000; // Cache reachability for 5m to avoid redundant round trips
 
 export async function isDatabaseReachable(): Promise<boolean> {
   const now = Date.now();

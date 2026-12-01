@@ -1,11 +1,9 @@
 import React from "react";
 import Link from "next/link";
-import { getAllProducts } from "@/services/product.service";
-import { getAllCategories } from "@/services/product.service";
+import { getAllProducts, getAllCategories } from "@/services/product.service";
 import { ProductGrid } from "@/components/products/ProductGrid";
 
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
+export const revalidate = 300;
 
 interface ProductsPageProps {
   searchParams: {

@@ -1,15 +1,25 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import dynamic from "next/dynamic";
+import Script from "next/script";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { useStore } from "@/context/StoreContext";
 import { COUNTRIES_LIST, SUPPORTED_CURRENCIES } from "@/lib/currency/currencies";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { UPIQRCodeModal } from "@/components/checkout/UPIQRCodeModal";
 import { OrderSummary } from "@/components/checkout/OrderSummary";
-import { PayPalButtonContainer } from "@/components/checkout";
+
+const UPIQRCodeModal = dynamic(
+  () => import("@/components/checkout/UPIQRCodeModal").then((mod) => mod.UPIQRCodeModal),
+  { ssr: false }
+);
+
+const PayPalButtonContainer = dynamic(
+  () => import("@/components/checkout/PayPalButtonContainer").then((mod) => mod.PayPalButtonContainer),
+  { ssr: false }
+);
 import {
   ShieldCheck,
   CreditCard,
@@ -407,6 +417,13 @@ export default function CheckoutPage() {
 
   return (
     <div className="max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-6 sm:space-y-8 w-full max-w-full overflow-x-hidden">
+      {/* Scoped Razorpay Checkout SDK (only loaded when paying in INR) */}
+      {currency === "INR" && (
+        <Script
+          src="https://checkout.razorpay.com/v1/checkout.js"
+          strategy="afterInteractive"
+        />
+      )}
       {/* Checkout Header */}
       <div>
         <h1 className="text-2xl sm:text-3xl font-black text-zinc-950 tracking-tight font-display">

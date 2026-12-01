@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth/authOptions";
 import prisma, { isDatabaseReachable } from "@/lib/database/prisma";
@@ -327,6 +327,8 @@ export async function POST(req: Request) {
 
     // Instant Next.js cache revalidation for storefront & admin
     try {
+      revalidateTag("products");
+      revalidateTag("categories");
       revalidatePath("/");
       revalidatePath("/products");
       revalidatePath("/categories");

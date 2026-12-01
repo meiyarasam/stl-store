@@ -4,8 +4,7 @@ import Image from "next/image";
 import { getAllCategories } from "@/lib/database/categories";
 import { ArrowRight, Layers } from "lucide-react";
 
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
+export const revalidate = 300;
 
 export default async function CategoriesPage() {
   const categories = await getAllCategories();

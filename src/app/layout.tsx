@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import Script from "next/script";
+import { Montserrat } from "next/font/google";
 
 import { AnalyticsWrapper } from "./analytics";
 
@@ -9,7 +9,14 @@ import { AuthProvider } from "@/components/providers/AuthProvider";
 import { StoreProvider } from "@/context/StoreContext";
 import { Header } from "@/components/layout/Header";
 import { Footer } from "@/components/layout/Footer";
-import { CartDrawer } from "@/components/cart/CartDrawer";
+import { CartDrawerHost } from "@/components/cart/CartDrawerHost";
+
+const montserrat = Montserrat({
+  subsets: ["latin"],
+  weight: ["300", "400", "500", "600", "700", "800", "900"],
+  variable: "--font-montserrat",
+  display: "swap",
+});
 
 // Viewport configuration
 export const viewport: Viewport = {
@@ -55,15 +62,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
-      <head>
-        {/* Razorpay Checkout SDK */}
-        <Script
-          src="https://checkout.razorpay.com/v1/checkout.js"
-          strategy="lazyOnload"
-        />
-      </head>
-
+    <html lang="en" className={montserrat.variable}>
       <body className="font-sans min-h-screen flex flex-col bg-white text-zinc-900 antialiased selection:bg-zinc-950 selection:text-white">
         <AuthProvider>
           <StoreProvider>
@@ -71,7 +70,7 @@ export default function RootLayout({
 
             <main className="flex-1">{children}</main>
 
-            <CartDrawer />
+            <CartDrawerHost />
 
             <Footer />
           </StoreProvider>

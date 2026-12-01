@@ -14,8 +14,8 @@ export default async function WishlistPage() {
     redirect("/login?callbackUrl=/account/wishlist");
   }
 
-  // Showcase featured wishlist items
-  const products = await getAllProducts({ featuredOnly: true });
+  // Showcase featured wishlist items (bounded at DB level)
+  const products = await getAllProducts({ featuredOnly: true, take: 3 });
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-6">

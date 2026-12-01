@@ -5,8 +5,11 @@ import { getCategoryBySlug } from "@/lib/database/categories";
 import { getAllProducts } from "@/lib/database/products";
 import { ProductGrid } from "@/components/products/ProductGrid";
 
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
+export const revalidate = 300;
+
+export async function generateStaticParams() {
+  return [];
+}
 
 interface CategoryPageProps {
   params: {
@@ -20,11 +23,15 @@ export default async function CategoryPage({ params }: CategoryPageProps) {
   let loadError: string | null = null;
 
   try {
-    category = await getCategoryBySlug(params.slug);
+    const [catResult, prodResult] = await Promise.all([
+      getCategoryBySlug(params.slug),
+      getAllProducts({ categorySlug: params.slug }),
+    ]);
+    category = catResult;
     if (!category) {
       notFound();
     }
-    products = await getAllProducts({ categorySlug: params.slug });
+    products = prodResult;
   } catch (err: any) {
     if (err?.message === "NEXT_NOT_FOUND" || err?.digest?.includes("NEXT_NOT_FOUND")) {
       throw err;

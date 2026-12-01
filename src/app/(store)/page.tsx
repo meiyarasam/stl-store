@@ -1,8 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { getAllProducts } from "@/lib/database/products";
-import { getAllCategories } from "@/lib/database/categories";
+import { getHomepageData } from "@/lib/database/products";
 import { ProductGrid } from "@/components/products/ProductGrid";
 import {
   ArrowRight,
@@ -14,38 +13,25 @@ import {
   Sparkles,
 } from "lucide-react";
 
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
+export const revalidate = 300;
 
 export default async function HomePage() {
-  let allProducts: any[] = [];
+  let featuredProducts: any[] = [];
+  let newArrivals: any[] = [];
+  let bestSellers: any[] = [];
   let categories: any[] = [];
   let loadError: string | null = null;
 
   try {
-    const results = await Promise.all([
-      getAllProducts(),
-      getAllCategories(),
-    ]);
-    allProducts = results[0];
-    categories = results[1];
+    const data = await getHomepageData();
+    featuredProducts = data.featuredProducts;
+    newArrivals = data.newArrivals;
+    bestSellers = data.bestSellers;
+    categories = data.categories;
   } catch (err: any) {
     console.error("HomePage data fetch error:", err);
     loadError = err?.message || "Failed to load products from database";
   }
-
-  // Featured 3D Models: prioritize explicitly featured designs, and fill with latest additions
-  const explicitlyFeatured = allProducts.filter((p) => p.isFeatured);
-  const otherProducts = allProducts.filter((p) => !p.isFeatured);
-  const featuredProducts =
-    explicitlyFeatured.length > 0
-      ? [...explicitlyFeatured, ...otherProducts].slice(0, 6)
-      : allProducts.slice(0, 6);
-
-  const newArrivals = allProducts.slice(0, 6);
-  const bestSellers = [...allProducts]
-    .sort((a, b) => b.downloadCount - a.downloadCount)
-    .slice(0, 6);
 
   return (
     <div className="space-y-20 pb-20">
@@ -119,6 +105,7 @@ export default async function HomePage() {
                     alt="Precision 3D Printed Design Showcase"
                     fill
                     priority
+                    sizes="(max-width: 1024px) 100vw, 480px"
                     className="object-cover"
                   />
                 </div>

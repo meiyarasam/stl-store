@@ -18,7 +18,14 @@ function CustomerRouteTracker() {
       return;
     }
     const fullPath = searchParams?.toString() ? `${pathname}?${searchParams.toString()}` : pathname;
-    trackPageView(fullPath);
+
+    // Defer analytics beacon until browser is idle after paint/hydration
+    if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+      const idleId = (window as any).requestIdleCallback(() => trackPageView(fullPath), { timeout: 1500 });
+      return () => (window as any).cancelIdleCallback?.(idleId);
+    }
+    const timer = setTimeout(() => trackPageView(fullPath), 150);
+    return () => clearTimeout(timer);
   }, [pathname, searchParams]);
 
   return null;

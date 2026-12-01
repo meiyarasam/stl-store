@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth/authOptions";
 import prisma, { isDatabaseReachable } from "@/lib/database/prisma";
@@ -422,6 +422,8 @@ export async function PUT(
     };
 
     try {
+      revalidateTag("products");
+      revalidateTag("categories");
       revalidatePath("/");
       revalidatePath("/products");
       revalidatePath("/categories");
@@ -580,6 +582,8 @@ export async function DELETE(
 
     // Complete Next.js route revalidation across public and admin pages
     try {
+      revalidateTag("products");
+      revalidateTag("categories");
       revalidatePath("/");
       revalidatePath("/products");
       revalidatePath(`/products/${product.slug}`);

@@ -258,6 +258,14 @@ export async function getCustomerAnalyticsData(
       where: {
         createdAt: { gte: startDate, lte: endDate },
       },
+      select: {
+        visitorId: true,
+        eventType: true,
+        path: true,
+        referrer: true,
+        productId: true,
+        createdAt: true,
+      },
       orderBy: { createdAt: "desc" },
     }),
     prisma.analyticsEvent.findMany({
@@ -293,9 +301,14 @@ export async function getCustomerAnalyticsData(
     }),
     prisma.product.findMany({
       where: { isDeleted: false },
-      include: {
-        category: true,
-        images: { where: { isPrimary: true }, take: 1 },
+      select: {
+        id: true,
+        title: true,
+        slug: true,
+        categoryId: true,
+        viewCount: true,
+        category: { select: { name: true } },
+        images: { where: { isPrimary: true }, take: 1, select: { url: true } },
       },
     }),
     prisma.user.findMany({

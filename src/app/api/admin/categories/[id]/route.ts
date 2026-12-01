@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth/authOptions";
 import prisma from "@/lib/database/prisma";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 
 export const dynamic = "force-dynamic";
 
@@ -114,6 +114,8 @@ export async function PATCH(
 
     // Revalidate affected routes across the store
     try {
+      revalidateTag("categories");
+      revalidateTag("products");
       revalidatePath("/");
       revalidatePath("/categories");
       revalidatePath(`/categories/${updated.slug}`);

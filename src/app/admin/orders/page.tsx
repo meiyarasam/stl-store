@@ -38,6 +38,7 @@ export default async function AdminOrdersPage({
         where,
         include: { items: true },
         orderBy: { createdAt: "desc" },
+        take: 100,
       });
     } catch (e) {
       console.warn("Prisma orders fetch error:", e);

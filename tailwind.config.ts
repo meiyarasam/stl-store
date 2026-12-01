@@ -84,6 +84,7 @@ const config: Config = {
       },
       fontFamily: {
         sans: [
+          "var(--font-montserrat)",
           "Montserrat",
           "-apple-system",
           "BlinkMacSystemFont",
@@ -94,6 +95,7 @@ const config: Config = {
           "sans-serif",
         ],
         display: [
+          "var(--font-montserrat)",
           "Montserrat",
           "-apple-system",
           "BlinkMacSystemFont",

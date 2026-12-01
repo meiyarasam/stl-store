@@ -15,7 +15,7 @@ interface ProductCardProps {
   product: ProductDTO;
 }
 
-export function ProductCard({ product }: ProductCardProps) {
+export const ProductCard = React.memo(function ProductCard({ product }: ProductCardProps) {
   const router = useRouter();
   const { data: session } = useSession();
   const { getProductPrice, formatAmount, addToCart } = useStore();
@@ -56,13 +56,13 @@ export function ProductCard({ product }: ProductCardProps) {
         />
         {product.isFeatured && (
           <div className="absolute top-3 left-3">
-            <span className="px-2 py-1 bg-zinc-950/80 backdrop-blur-md text-white text-[11px] font-semibold tracking-wider uppercase rounded shadow-sm">
+            <span className="px-2 py-1 bg-zinc-950/90 text-white text-[11px] font-semibold tracking-wider uppercase rounded shadow-sm">
               Featured
             </span>
           </div>
         )}
         <div className="absolute top-3 right-3 opacity-0 group-hover:opacity-100 transition-opacity">
-          <span className="px-2 py-0.5 bg-white/90 backdrop-blur-md text-zinc-800 text-[11px] font-medium rounded shadow-sm flex items-center gap-1">
+          <span className="px-2 py-0.5 bg-white/95 text-zinc-800 text-[11px] font-medium rounded shadow-sm flex items-center gap-1">
             <Download className="w-3 h-3" /> STL + ZIP
           </span>
         </div>
@@ -127,5 +127,5 @@ export function ProductCard({ product }: ProductCardProps) {
       </div>
     </div>
   );
-}
+});
 

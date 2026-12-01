@@ -1,7 +1,7 @@
 import React from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getProductBySlug, getAllProducts } from "@/services/product.service";
+import { getProductBySlug, getRelatedProducts } from "@/services/product.service";
 import { ProductGallery } from "@/components/products/ProductGallery";
 import { PrintSpecsTable } from "@/components/products/PrintSpecsTable";
 import { ProductPurchaseCard } from "@/components/products/ProductPurchaseCard";
@@ -9,8 +9,11 @@ import { ProductGrid } from "@/components/products/ProductGrid";
 import { ProductViewBeacon } from "@/components/analytics/ProductViewBeacon";
 import { Download, Eye, Layers } from "lucide-react";
 
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
+export const revalidate = 300;
+
+export async function generateStaticParams() {
+  return [];
+}
 
 interface ProductDetailsPageProps {
   params: {
@@ -25,11 +28,8 @@ export default async function ProductDetailsPage({ params }: ProductDetailsPageP
     notFound();
   }
 
-  // Related products in same category
-  const allProducts = await getAllProducts();
-  const relatedProducts = allProducts
-    .filter((p) => p.categoryId === product.categoryId && p.id !== product.id)
-    .slice(0, 3);
+  // Related products in same category (targeted limited query instead of full catalog)
+  const relatedProducts = await getRelatedProducts(product.categoryId, product.id, 3);
 
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-8 sm:space-y-12 w-full max-w-full overflow-x-hidden">

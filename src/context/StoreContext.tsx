@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
 import { CurrencyCode, ProductDTO } from "@/types";
 import { COUNTRIES_LIST, getCurrencyConfig, getEffectiveProductPrice } from "@/lib/currency/currencies";
 import { trackAddToCart } from "@/lib/analytics/tracker";
@@ -89,8 +89,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     } catch (e) { }
   }, [cart, isInitialized]);
 
+  // Set Currency
+  const setCurrency = useCallback((currencyCode: CurrencyCode) => {
+    setCurrencyState(currencyCode);
+    try {
+      localStorage.setItem("theprintfactory_currency", currencyCode);
+      document.cookie = `theprintfactory_currency=${currencyCode}; path=/; max-age=2592000`;
+      localStorage.setItem("stlforge_currency", currencyCode);
+      document.cookie = `stlforge_currency=${currencyCode}; path=/; max-age=2592000`;
+    } catch (e) { }
+  }, []);
+
   // Set Country and update default currency
-  const setCountry = (countryCode: string) => {
+  const setCountry = useCallback((countryCode: string) => {
     setCountryState(countryCode);
     try {
       localStorage.setItem("theprintfactory_country", countryCode);
@@ -101,24 +112,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (countryObj) {
       setCurrency(countryObj.defaultCurrency);
     }
-  };
+  }, [setCurrency]);
 
-  // Set Currency
-  const setCurrency = (currencyCode: CurrencyCode) => {
-    setCurrencyState(currencyCode);
-    try {
-      localStorage.setItem("theprintfactory_currency", currencyCode);
-      document.cookie = `theprintfactory_currency=${currencyCode}; path=/; max-age=2592000`;
-      localStorage.setItem("stlforge_currency", currencyCode);
-      document.cookie = `stlforge_currency=${currencyCode}; path=/; max-age=2592000`;
-    } catch (e) { }
-  };
-
-  const getProductPrice = (product: ProductDTO) => {
+  const getProductPrice = useCallback((product: ProductDTO) => {
     return getEffectiveProductPrice(product.prices, currency);
-  };
+  }, [currency]);
 
-  const formatAmount = (amount: number): string => {
+  const formatAmount = useCallback((amount: number): string => {
     const config = getCurrencyConfig(currency);
     const formatted = new Intl.NumberFormat("en-US", {
       minimumFractionDigits: config.decimals,
@@ -126,9 +126,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }).format(amount);
 
     return `${config.symbol}${formatted}`;
-  };
+  }, [currency]);
 
-  const addToCart = (product: ProductDTO, quantity: number = 1) => {
+  const addToCart = useCallback((product: ProductDTO, _quantity: number = 1) => {
     try {
       const price = getProductPrice(product);
       trackAddToCart(product.id, {
@@ -148,13 +148,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return [...prev, { product, quantity: 1 }];
     });
     setIsCartOpen(true);
-  };
+  }, [currency, getProductPrice]);
 
-  const removeFromCart = (productId: string) => {
+  const removeFromCart = useCallback((productId: string) => {
     setCart((prev) => prev.filter((item) => item.product.id !== productId));
-  };
+  }, []);
 
-  const updateQuantity = (productId: string, quantity: number) => {
+  const updateQuantity = useCallback((productId: string, quantity: number) => {
     if (quantity <= 0) {
       removeFromCart(productId);
       return;
@@ -164,39 +164,58 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         item.product.id === productId ? { ...item, quantity } : item
       )
     );
-  };
+  }, [removeFromCart]);
 
-  const clearCart = () => {
+  const clearCart = useCallback(() => {
     setCart([]);
-  };
+  }, []);
 
-  const cartTotal = cart.reduce((total, item) => {
-    const { amount } = getEffectiveProductPrice(item.product.prices, currency);
-    return total + amount * item.quantity;
-  }, 0);
+  const cartTotal = useMemo(() => {
+    return cart.reduce((total, item) => {
+      const { amount } = getEffectiveProductPrice(item.product.prices, currency);
+      return total + amount * item.quantity;
+    }, 0);
+  }, [cart, currency]);
 
-  const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const cartCount = useMemo(() => {
+    return cart.reduce((sum, item) => sum + item.quantity, 0);
+  }, [cart]);
+
+  const contextValue = useMemo<StoreContextType>(() => ({
+    country,
+    currency,
+    setCountry,
+    setCurrency,
+    formatAmount,
+    getProductPrice,
+    cart,
+    addToCart,
+    removeFromCart,
+    updateQuantity,
+    clearCart,
+    cartTotal,
+    cartCount,
+    isCartOpen,
+    setIsCartOpen,
+  }), [
+    country,
+    currency,
+    setCountry,
+    setCurrency,
+    formatAmount,
+    getProductPrice,
+    cart,
+    addToCart,
+    removeFromCart,
+    updateQuantity,
+    clearCart,
+    cartTotal,
+    cartCount,
+    isCartOpen,
+  ]);
 
   return (
-    <StoreContext.Provider
-      value={{
-        country,
-        currency,
-        setCountry,
-        setCurrency,
-        formatAmount,
-        getProductPrice,
-        cart,
-        addToCart,
-        removeFromCart,
-        updateQuantity,
-        clearCart,
-        cartTotal,
-        cartCount,
-        isCartOpen,
-        setIsCartOpen,
-      }}
-    >
+    <StoreContext.Provider value={contextValue}>
       {children}
     </StoreContext.Provider>
   );

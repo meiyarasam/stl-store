@@ -3,8 +3,24 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import dynamic from "next/dynamic";
 import { DashboardMetrics } from "@/components/admin/DashboardMetrics";
-import { AnalyticsCharts } from "@/components/admin/AnalyticsCharts";
+
+const AnalyticsCharts = dynamic(
+  () => import("@/components/admin/AnalyticsCharts").then((m) => m.AnalyticsCharts),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="space-y-6">
+        <div className="h-72 rounded-2xl bg-white border border-zinc-200 animate-pulse" />
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="h-64 rounded-2xl bg-white border border-zinc-200 animate-pulse" />
+          <div className="h-64 rounded-2xl bg-white border border-zinc-200 animate-pulse" />
+        </div>
+      </div>
+    ),
+  }
+);
 import {
   Plus,
   BarChart3,

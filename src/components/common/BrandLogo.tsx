@@ -39,8 +39,8 @@ export function BrandLogo({
           alt={BRAND.name}
           width={img}
           height={img}
+          sizes="36px"
           className="object-contain w-7 h-7 sm:w-9 sm:h-9"
-          priority
         />
       </div>
 
