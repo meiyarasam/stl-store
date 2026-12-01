@@ -6,7 +6,8 @@ import Script from "next/script";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { useStore } from "@/context/StoreContext";
-import { COUNTRIES_LIST, SUPPORTED_CURRENCIES } from "@/lib/currency/currencies";
+import { COUNTRIES_LIST } from "@/lib/currency/currencies";
+import { CurrencyCode } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { OrderSummary } from "@/components/checkout/OrderSummary";
@@ -41,6 +42,28 @@ declare global {
   }
 }
 
+const CURRENCY_DEFAULT_COUNTRY: Record<CurrencyCode, string> = {
+  USD: "US",
+  INR: "IN",
+  GBP: "GB",
+  EUR: "DE",
+  CAD: "CA",
+  AUD: "AU",
+  JPY: "JP",
+};
+
+function resolveCheckoutCountry(storeCountry: string, storeCurrency: CurrencyCode): string {
+  const matched = COUNTRIES_LIST.find((c) => c.code === storeCountry);
+  if (matched && matched.defaultCurrency === storeCurrency) {
+    return matched.code;
+  }
+  return (
+    CURRENCY_DEFAULT_COUNTRY[storeCurrency] ||
+    COUNTRIES_LIST.find((c) => c.defaultCurrency === storeCurrency)?.code ||
+    "US"
+  );
+}
+
 export default function CheckoutPage() {
   const router = useRouter();
   const { data: session, status } = useSession();
@@ -58,7 +81,9 @@ export default function CheckoutPage() {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [selectedCountry, setSelectedCountry] = useState(country);
+  const [selectedCountry, setSelectedCountry] = useState(() =>
+    resolveCheckoutCountry(country, currency)
+  );
   const [isLoading, setIsLoading] = useState(false);
   const [isVerifyingPayment, setIsVerifyingPayment] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -112,12 +137,13 @@ export default function CheckoutPage() {
   }, [fullName, phone]);
 
   useEffect(() => {
+    setSelectedCountry(resolveCheckoutCountry(country, currency));
+  }, [country, currency]);
+
+  useEffect(() => {
     if (session?.user) {
       if (session.user.name) setFullName((prev) => prev || session.user?.name || "");
       if (session.user.email) setEmail(session.user.email);
-      if ((session.user as any).country) {
-        setSelectedCountry((session.user as any).country);
-      }
     }
   }, [session]);
 

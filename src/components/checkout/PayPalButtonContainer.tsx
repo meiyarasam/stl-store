@@ -26,54 +26,105 @@ interface PayPalButtonContainerProps {
   setIsVerifyingPayment: (val: boolean) => void;
 }
 
+interface ExpressPopupFallbackButtonProps {
+  onClick: () => void;
+  isProcessing: boolean;
+  popupBlockedMessage: string | null;
+}
+
+function ExpressPopupFallbackButton({
+  onClick,
+  isProcessing,
+  popupBlockedMessage,
+}: ExpressPopupFallbackButtonProps) {
+  return (
+    <div className="space-y-2.5 pt-0.5">
+      <div className="relative flex items-center">
+        <div className="flex-grow border-t border-zinc-200" />
+        <span className="shrink mx-2.5 text-[10px] uppercase tracking-wider font-semibold text-zinc-400">
+          or quick popup checkout
+        </span>
+        <div className="flex-grow border-t border-zinc-200" />
+      </div>
+
+      <button
+        type="button"
+        data-testid="express-popup-paypal-button"
+        disabled={isProcessing}
+        onClick={onClick}
+        className="w-full min-h-[46px] flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#0070ba] hover:bg-[#005ea6] disabled:opacity-60 text-white font-bold text-xs sm:text-sm transition shadow-sm cursor-pointer"
+      >
+        {isProcessing ? (
+          <>
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>Opening PayPal Express Popup...</span>
+          </>
+        ) : (
+          <span>Pay with PayPal (Express Popup)</span>
+        )}
+      </button>
+
+      {popupBlockedMessage && (
+        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-2">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-700" />
+          <span>{popupBlockedMessage}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface EmbeddedPayPalProps {
   handleCreateOrder: () => Promise<{ orderId: string }>;
   handleApprove: (data: { orderId: string }) => Promise<void>;
   handleCancel: () => void;
   handleError: (err: any) => void;
+  handleExpressPopupFallback: () => void;
   isEmbeddedProcessing: boolean;
+  isExpressPopupActive: boolean;
+  popupBlockedMessage: string | null;
 }
 
 /**
- * Progressive enhancement for the embedded PayPal SDK v6 button.
- * Renders cleanly when initialized; if the buyer's browser blocks PayPal's
- * security pixel iframe (No ack for postMessage: pixelReady), logs diagnostically
- * and yields cleanly to the independent "Continue with PayPal" button above without
- * showing disruptive error banners.
+ * Embedded PayPal SDK v6 Express Popup section.
+ * Always renders an Express Popup option: uses the official SDK v6 button once
+ * initialized, and falls back to the genuine server-backed PayPal Express Popup
+ * flow whenever the SDK is still initializing or blocked by browser privacy rules
+ * (e.g., No ack for postMessage: pixelReady in normal browsing).
  */
 function EmbeddedPayPalSection({
   handleCreateOrder,
   handleApprove,
   handleCancel,
   handleError,
+  handleExpressPopupFallback,
   isEmbeddedProcessing,
+  isExpressPopupActive,
+  popupBlockedMessage,
 }: EmbeddedPayPalProps) {
   const { loadingStatus, error: sdkError, isHydrated } = usePayPal();
 
   const isPending = loadingStatus === INSTANCE_LOADING_STATE.PENDING || !isHydrated;
   const isRejected = loadingStatus === INSTANCE_LOADING_STATE.REJECTED || sdkError !== null;
+  const isReady = loadingStatus === INSTANCE_LOADING_STATE.RESOLVED && isHydrated && !sdkError;
 
   useEffect(() => {
     if (isRejected && sdkError?.message) {
       console.warn(
-        "[PayPal SDK v6] Embedded popup unavailable; using hosted PayPal checkout:",
+        "[PayPal SDK v6] Embedded SDK blocked or unavailable; using Express Popup window fallback:",
         sdkError.message
       );
     }
   }, [isRejected, sdkError?.message]);
 
-  if (isPending) {
+  if (!isReady || isPending || isRejected || isExpressPopupActive) {
     return (
-      <div className="pt-1 flex items-center justify-center gap-1.5 text-[11px] text-zinc-400">
-        <Loader2 className="w-3 h-3 animate-spin" />
-        <span>Checking express popup option...</span>
-      </div>
+      <ExpressPopupFallbackButton
+        onClick={handleExpressPopupFallback}
+        isProcessing={isEmbeddedProcessing}
+        popupBlockedMessage={popupBlockedMessage}
+      />
     );
-  }
-
-  if (isRejected) {
-    // Gracefully yield to the primary "Continue with PayPal" hosted flow above
-    return null;
   }
 
   return (
@@ -86,7 +137,7 @@ function EmbeddedPayPalSection({
         <div className="flex-grow border-t border-zinc-200" />
       </div>
 
-      <div className="w-full min-h-[46px] relative">
+      <div className="w-full min-h-[46px] relative" data-testid="express-popup-paypal-sdk">
         <PayPalOneTimePaymentButton
           type="pay"
           disabled={isEmbeddedProcessing}
@@ -102,6 +153,13 @@ function EmbeddedPayPalSection({
           </div>
         )}
       </div>
+
+      {popupBlockedMessage && (
+        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-2">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-700" />
+          <span>{popupBlockedMessage}</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -127,9 +185,14 @@ export function PayPalButtonContainer({
   setIsVerifyingPayment,
 }: PayPalButtonContainerProps) {
   const [isEmbeddedProcessing, setIsEmbeddedProcessing] = useState(false);
+  const [isExpressPopupActive, setIsExpressPopupActive] = useState(false);
   const [isHostedRedirecting, setIsHostedRedirecting] = useState(false);
+  const [popupBlockedMessage, setPopupBlockedMessage] = useState<string | null>(null);
+  const [isConfigured, setIsConfigured] = useState(true);
   const [internalOrderId, setInternalOrderId] = useState<string | null>(null);
   const orderIdRef = useRef<string | null>(null);
+  const popupPollRef = useRef<number | null>(null);
+  const popupWindowRef = useRef<Window | null>(null);
 
   const buildClientId = (process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID || "").trim();
   const buildEnvironment = normalizePayPalEnvironment(process.env.NEXT_PUBLIC_PAYPAL_ENVIRONMENT);
@@ -144,8 +207,21 @@ export function PayPalButtonContainer({
   );
   const [sdkConfigUnavailable, setSdkConfigUnavailable] = useState(false);
 
+  const clearPopupMonitor = useCallback(() => {
+    if (popupPollRef.current !== null) {
+      window.clearInterval(popupPollRef.current);
+      popupPollRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearPopupMonitor();
+    };
+  }, [clearPopupMonitor]);
+
   // Synchronize embedded SDK environment & clientId from server config when NEXT_PUBLIC_PAYPAL_ENVIRONMENT
-  // is missing at build time. The primary "Continue with PayPal" button does not depend on this.
+  // is missing at build time. Both "Continue with PayPal" and Express Popup fallback work independently.
   useEffect(() => {
     if (runtimeConfig) return;
 
@@ -154,12 +230,18 @@ export function PayPalButtonContainer({
       .then((res) => res.json())
       .then((data) => {
         if (cancelled) return;
+        if (data?.configured === false) {
+          setIsConfigured(false);
+          setSdkConfigUnavailable(true);
+          return;
+        }
         const resolvedClientId = (data?.clientId || buildClientId || "").trim();
         const resolvedEnv = normalizePayPalEnvironment(data?.environment) || "sandbox";
         if (!resolvedClientId) {
           setSdkConfigUnavailable(true);
           return;
         }
+        setIsConfigured(true);
         setRuntimeConfig({
           clientId: resolvedClientId,
           environment: resolvedEnv,
@@ -356,16 +438,148 @@ export function PayPalButtonContainer({
   }, [internalOrderId]);
 
   const handleCancel = useCallback(() => {
+    setIsExpressPopupActive(false);
     setIsEmbeddedProcessing(false);
   }, []);
 
   const handleError = useCallback((err: any) => {
     console.error("PayPal component error:", err);
-    if (err?.message && !err.message.includes("closed")) {
-      latestPropsRef.current.setErrorMessage(err.message);
+    const msg = String(err?.message || "");
+    const lower = msg.toLowerCase();
+    if (lower.includes("popup") || lower.includes("blocked") || lower.includes("window")) {
+      setPopupBlockedMessage(
+        'Popup opening was blocked by your browser. Use "Continue with PayPal" above to complete your payment directly.'
+      );
+    } else if (msg && !lower.includes("closed")) {
+      latestPropsRef.current.setErrorMessage(msg);
     }
+    setIsExpressPopupActive(false);
     setIsEmbeddedProcessing(false);
   }, []);
+
+  const handleExpressPopupFallback = useCallback(async () => {
+    const {
+      fullName: name,
+      email: mail,
+      cart: items,
+      clearCart: onClearCart,
+      setErrorMessage: setErr,
+      setIsVerifyingPayment: setVerifying,
+    } = latestPropsRef.current;
+
+    setErr(null);
+    setPopupBlockedMessage(null);
+
+    if (!name.trim() || !mail.trim()) {
+      setErr("Please enter your name and email address before proceeding with PayPal.");
+      return;
+    }
+
+    if (items.length === 0) {
+      setErr("Your cart is empty.");
+      return;
+    }
+
+    // Open popup synchronously on click so browser popup blockers allow user-initiated windows
+    const popup = window.open(
+      "",
+      "tpf_paypal_express_checkout",
+      "popup=yes,width=500,height=680,resizable=yes,scrollbars=yes"
+    );
+
+    if (!popup || popup.closed || typeof popup.closed === "undefined") {
+      setPopupBlockedMessage(
+        'Your browser blocked the Express Popup window. Click "Continue with PayPal" above to complete checkout directly.'
+      );
+      return;
+    }
+
+    popupWindowRef.current = popup;
+    setIsExpressPopupActive(true);
+    clearPopupMonitor();
+
+    try {
+      popup.document.title = "Connecting to PayPal – The Print Factory";
+      popup.document.body.innerHTML =
+        '<div style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;color:#18181b;font-size:14px;">Connecting securely to PayPal...</div>';
+    } catch {}
+
+    try {
+      const result = await createServerPaypalOrder("embedded");
+      if (!result.approveUrl) {
+        throw new Error("PayPal approval URL was not returned by the server.");
+      }
+
+      if (popup.closed) {
+        setIsExpressPopupActive(false);
+        setIsEmbeddedProcessing(false);
+        return;
+      }
+
+      popup.location.replace(result.approveUrl);
+
+      popupPollRef.current = window.setInterval(() => {
+        const win = popupWindowRef.current;
+        if (!win) {
+          clearPopupMonitor();
+          setIsExpressPopupActive(false);
+          setIsEmbeddedProcessing(false);
+          return;
+        }
+
+        try {
+          if (win.closed) {
+            clearPopupMonitor();
+            popupWindowRef.current = null;
+            setIsExpressPopupActive(false);
+            setIsEmbeddedProcessing(false);
+            return;
+          }
+
+          // Cross-origin access throws SecurityError while on paypal.com; succeeds once returned to this site
+          const popupHref = win.location.href;
+          const popupPath = win.location.pathname;
+          const popupSearch = win.location.search;
+
+          if (popupPath.startsWith("/payment/success")) {
+            clearPopupMonitor();
+            try {
+              win.close();
+            } catch {}
+            popupWindowRef.current = null;
+            try {
+              sessionStorage.removeItem("tpf_checkout_draft");
+            } catch {}
+            onClearCart();
+            setVerifying(true);
+            window.location.replace(popupHref);
+          } else if (popupPath.startsWith("/checkout") && popupSearch.includes("canceled=true")) {
+            clearPopupMonitor();
+            try {
+              win.close();
+            } catch {}
+            popupWindowRef.current = null;
+            setIsExpressPopupActive(false);
+            setIsEmbeddedProcessing(false);
+            setErr("PayPal payment was canceled. Your order details and cart are still preserved below.");
+          }
+        } catch {
+          // Expected while buyer is interacting on PayPal domain
+        }
+      }, 500);
+    } catch (err: any) {
+      clearPopupMonitor();
+      try {
+        if (!popup.closed) popup.close();
+      } catch {}
+      popupWindowRef.current = null;
+      setIsExpressPopupActive(false);
+      setIsEmbeddedProcessing(false);
+      if (err?.message) {
+        setErr(err.message);
+      }
+    }
+  }, [clearPopupMonitor, createServerPaypalOrder]);
 
   const isSupportedCurrency = SUPPORTED_PAYPAL_CURRENCIES.includes(currency.toUpperCase());
   if (!isSupportedCurrency) {
@@ -373,6 +587,15 @@ export function PayPalButtonContainer({
       <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
         <AlertCircle className="w-4 h-4 shrink-0" />
         <span>Currency {currency} is not supported by PayPal. Please select a supported international currency.</span>
+      </div>
+    );
+  }
+
+  if (!isConfigured) {
+    return (
+      <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-2">
+        <AlertCircle className="w-4 h-4 shrink-0" />
+        <span>PayPal is not currently configured for this environment.</span>
       </div>
     );
   }
@@ -401,7 +624,7 @@ export function PayPalButtonContainer({
           Pay securely using your PayPal balance, linked bank account, or debit/credit card. Downloads are unlocked immediately upon approval.
         </p>
 
-        {/* Primary Independent Hosted PayPal Checkout: Always visible & works regardless of SDK/pixel frame */}
+        {/* Option 1: Hosted PayPal Checkout redirect flow */}
         <button
           type="button"
           data-testid="hosted-paypal-button"
@@ -422,8 +645,8 @@ export function PayPalButtonContainer({
           )}
         </button>
 
-        {/* Progressive Embedded PayPal SDK v6 Express Checkout */}
-        {!sdkConfigUnavailable && runtimeConfig && (
+        {/* Option 2: Express Popup Checkout (SDK v6 when available, Express Popup window fallback otherwise) */}
+        {!sdkConfigUnavailable && runtimeConfig ? (
           <PayPalProvider
             key={`paypal-${runtimeConfig.clientId}-${runtimeConfig.environment}`}
             clientId={runtimeConfig.clientId}
@@ -436,9 +659,18 @@ export function PayPalButtonContainer({
               handleApprove={handleApprove}
               handleCancel={handleCancel}
               handleError={handleError}
+              handleExpressPopupFallback={handleExpressPopupFallback}
               isEmbeddedProcessing={isEmbeddedProcessing}
+              isExpressPopupActive={isExpressPopupActive}
+              popupBlockedMessage={popupBlockedMessage}
             />
           </PayPalProvider>
+        ) : (
+          <ExpressPopupFallbackButton
+            onClick={handleExpressPopupFallback}
+            isProcessing={isEmbeddedProcessing}
+            popupBlockedMessage={popupBlockedMessage}
+          />
         )}
 
         <div className="flex items-center justify-center gap-1.5 pt-0.5 text-[10px] text-zinc-400">
