@@ -5,8 +5,7 @@ const nextConfig = {
     optimizePackageImports: ["lucide-react", "recharts"],
   },
   images: {
-    formats: ["image/avif", "image/webp"],
-    minimumCacheTTL: 2678400,
+    unoptimized: true,
     remotePatterns: [
       {
         protocol: "https",
