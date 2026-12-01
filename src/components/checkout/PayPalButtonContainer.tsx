@@ -11,6 +11,8 @@ import { ShieldCheck, AlertCircle, Loader2, RefreshCw, ExternalLink } from "luci
 
 const PAYPAL_COMPONENTS: ["paypal-payments"] = ["paypal-payments"];
 const SUPPORTED_PAYPAL_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "JPY"];
+const MAX_SDK_RETRIES = 2;
+const RETRY_STORAGE_KEY = "tpf_paypal_retry_count";
 
 interface PayPalButtonContainerProps {
   fullName: string;
@@ -33,38 +35,81 @@ interface InnerCheckoutProps {
   handleCancel: () => void;
   handleError: (err: any) => void;
   isProcessing: boolean;
+  retryCount: number;
   onRetry: () => void;
-  onSdkStatusChange: (hasError: boolean) => void;
   currency: string;
   formattedTotal: string;
 }
 
-/**
- * Resets PayPal v6 SDK's poisoned pixel-proxy singleton promise and removes any stale
- * messaging-pixel iframe so a subsequent createInstance() can genuinely re-establish
- * the postMessage handshake without reloading the page or re-registering custom elements.
- */
-function resetFailedPayPalPixelState(): boolean {
-  if (typeof window === "undefined") return false;
+type ErrorCategory = "Browser" | "Network" | "Configuration";
 
-  document.querySelectorAll("#paypal-messaging-pixel").forEach((el) => el.remove());
+function classifyPayPalError(message: string): {
+  category: ErrorCategory;
+  guidance: string;
+} {
+  const lower = message.toLowerCase();
 
-  const sdkGlobal = (window as any).__paypal_sdk__;
-  const pixelDep = sdkGlobal?.v6?.dependencies?.["@paypalcorp/web-sdk-pixel"];
-
-  if (typeof pixelDep?.setSetupApiProxyPromise === "function") {
-    pixelDep.setSetupApiProxyPromise(undefined);
-    return true;
+  if (
+    lower.includes("pixelready") ||
+    lower.includes("postmessage") ||
+    lower.includes("contentwindow") ||
+    lower.includes("storage") ||
+    lower.includes("cookie")
+  ) {
+    return {
+      category: "Browser",
+      guidance:
+        "Browser privacy shields, ad blockers, or third-party iframe restrictions prevented PayPal's security frame (#paypal-messaging-pixel) from completing its handshake.",
+    };
   }
 
-  return false;
+  if (
+    lower.includes("clientid") ||
+    lower.includes("clienttoken") ||
+    lower.includes("environment") ||
+    lower.includes("invalid") ||
+    lower.includes("unrecognized") ||
+    lower.includes("missing")
+  ) {
+    return {
+      category: "Configuration",
+      guidance:
+        "PayPal SDK client credentials or environment settings could not be validated. Please use Direct PayPal Checkout below or contact support.",
+    };
+  }
+
+  return {
+    category: "Network",
+    guidance:
+      "A network timeout or connection interruption prevented loading PayPal Checkout scripts. Check your internet connection and retry.",
+  };
+}
+
+function getStoredRetryCount(): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    const raw = sessionStorage.getItem(RETRY_STORAGE_KEY);
+    const parsed = Number.parseInt(raw || "0", 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setStoredRetryCount(count: number) {
+  if (typeof window === "undefined") return;
+  try {
+    if (count <= 0) {
+      sessionStorage.removeItem(RETRY_STORAGE_KEY);
+    } else {
+      sessionStorage.setItem(RETRY_STORAGE_KEY, String(count));
+    }
+  } catch {}
 }
 
 /**
  * Inner component residing within PayPalProvider context.
- * Directly observes SDK instance lifecycle via usePayPal hook and seamlessly falls back
- * to PayPal's official hosted Orders v2 checkout if the buyer's browser blocks the
- * embedded security pixel iframe (No ack for postMessage: pixelReady).
+ * Uses only official @paypal/react-paypal-js/sdk-v6 hooks and components.
  */
 function PayPalCheckoutInner({
   handleCreateOrder,
@@ -73,8 +118,8 @@ function PayPalCheckoutInner({
   handleCancel,
   handleError,
   isProcessing,
+  retryCount,
   onRetry,
-  onSdkStatusChange,
   currency,
   formattedTotal,
 }: InnerCheckoutProps) {
@@ -82,14 +127,17 @@ function PayPalCheckoutInner({
   const [showSlowFallback, setShowSlowFallback] = useState(false);
 
   const isPending = loadingStatus === INSTANCE_LOADING_STATE.PENDING || !isHydrated;
+  const isResolved = loadingStatus === INSTANCE_LOADING_STATE.RESOLVED && isHydrated && !sdkError;
   const isRejected = loadingStatus === INSTANCE_LOADING_STATE.REJECTED || sdkError !== null;
 
+  // Clear retry counter when SDK initializes successfully
   useEffect(() => {
-    onSdkStatusChange(isRejected);
-  }, [isRejected, onSdkStatusChange]);
+    if (isResolved) {
+      setStoredRetryCount(0);
+    }
+  }, [isResolved]);
 
-  // If the embedded SDK takes longer than 5s (e.g. privacy filter delaying pixelReady timeout),
-  // surface a direct PayPal redirect button so the customer is not stuck waiting 20s.
+  // Surface hosted checkout option if the embedded SDK takes longer than 5s
   useEffect(() => {
     if (!isPending) {
       setShowSlowFallback(false);
@@ -133,12 +181,56 @@ function PayPalCheckoutInner({
   }
 
   if (isRejected) {
-    const rawMsg =
+    const actualError =
       sdkError?.message ||
-      "Embedded PayPal button could not initialize.";
+      "Failed to initialize PayPal SDK component.";
+    const { category, guidance } = classifyPayPalError(actualError);
+    const retriesExhausted = retryCount >= MAX_SDK_RETRIES;
 
     return (
-      <div className="w-full space-y-2.5">
+      <div className="w-full space-y-3">
+        <div className="p-3.5 rounded-xl border border-red-200 bg-red-50/90 text-red-800 text-xs space-y-2">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+            <div className="flex-1 space-y-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-semibold text-red-950">
+                  Embedded PayPal Initialization Error
+                </span>
+                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-red-100 text-red-800 border border-red-200">
+                  {category} Issue
+                </span>
+              </div>
+              <p className="text-[11px] font-mono text-red-700 break-words">
+                {actualError}
+              </p>
+              <p className="text-[11px] text-red-800/90 leading-relaxed">
+                {guidance}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap pt-0.5">
+            {!retriesExhausted ? (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium text-[11px] transition shadow-xs cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>
+                  Retry Connection ({MAX_SDK_RETRIES - retryCount} left)
+                </span>
+              </button>
+            ) : (
+              <span className="text-[11px] font-medium text-red-700">
+                Maximum retry attempts reached ({MAX_SDK_RETRIES}/{MAX_SDK_RETRIES}). Please use Direct PayPal Checkout below or disable blockers for paypal.com.
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Official PayPal Hosted Checkout fallback using the same server-verified Orders v2 API */}
         <button
           type="button"
           disabled={isProcessing}
@@ -157,20 +249,6 @@ function PayPalCheckoutInner({
             </>
           )}
         </button>
-
-        <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-zinc-500">
-          <span className="truncate" title={rawMsg}>
-            Direct PayPal Checkout active (embedded frame blocked)
-          </span>
-          <button
-            type="button"
-            onClick={onRetry}
-            className="inline-flex items-center gap-1 text-zinc-700 hover:text-zinc-950 font-semibold shrink-0 cursor-pointer underline underline-offset-2"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span>Retry Embedded</span>
-          </button>
-        </div>
       </div>
     );
   }
@@ -218,8 +296,8 @@ export function PayPalButtonContainer({
   const [isProcessing, setIsProcessing] = useState(false);
   const [internalOrderId, setInternalOrderId] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
+  const [retryCount, setRetryCount] = useState<number>(() => getStoredRetryCount());
   const orderIdRef = useRef<string | null>(null);
-  const hasSdkErrorRef = useRef<boolean>(false);
 
   const buildClientId = (process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID || "").trim();
   const buildEnvironment = normalizePayPalEnvironment(process.env.NEXT_PUBLIC_PAYPAL_ENVIRONMENT);
@@ -234,8 +312,7 @@ export function PayPalButtonContainer({
   );
   const [configError, setConfigError] = useState<string | null>(null);
 
-  // If NEXT_PUBLIC_PAYPAL_ENVIRONMENT is not baked at build time (e.g. missing in Vercel env),
-  // synchronize environment & clientId from server config before loading PayPal SDK v6.
+  // Sync server environment & clientId when NEXT_PUBLIC_PAYPAL_ENVIRONMENT is not set at build time
   useEffect(() => {
     if (runtimeConfig) return;
 
@@ -295,33 +372,35 @@ export function PayPalButtonContainer({
     setIsVerifyingPayment,
   };
 
-  const handleSdkStatusChange = useCallback((hasError: boolean) => {
-    hasSdkErrorRef.current = hasError;
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (hasSdkErrorRef.current) {
-        resetFailedPayPalPixelState();
-      }
-    };
-  }, []);
-
   const handleRetry = useCallback(() => {
+    const currentCount = Math.max(retryCount, getStoredRetryCount());
+    if (currentCount >= MAX_SDK_RETRIES) {
+      return;
+    }
+
+    const nextCount = currentCount + 1;
+    setStoredRetryCount(nextCount);
+    setRetryCount(nextCount);
     latestPropsRef.current.setErrorMessage(null);
     setIsProcessing(false);
 
-    const hasWindowPaypal = typeof window !== "undefined" && Boolean((window as any).paypal);
-    if (hasWindowPaypal) {
-      const resetSucceeded = resetFailedPayPalPixelState();
-      if (!resetSucceeded && typeof window !== "undefined") {
-        window.location.reload();
-        return;
-      }
+    // If the PayPal script never loaded (window.paypal is absent), remounting PayPalProvider
+    // cleanly re-runs loadCoreSdkScript without duplicate script tags or CustomElement errors.
+    const hasLoadedCoreScript =
+      typeof window !== "undefined" && Boolean((window as any).paypal);
+
+    if (!hasLoadedCoreScript) {
+      setRetryKey((prev) => prev + 1);
+      return;
     }
 
-    setRetryKey((prev) => prev + 1);
-  }, []);
+    // If core already loaded and poisoned its internal module state (e.g. pixelReady timeout),
+    // a clean reload is the only supported recovery that avoids internal SDK mutation or
+    // CustomElementRegistry duplicate registration errors. Form draft & cart remain persisted.
+    if (typeof window !== "undefined") {
+      window.location.reload();
+    }
+  }, [retryCount]);
 
   const createServerPaypalOrder = useCallback(async (): Promise<{
     orderId: string;
@@ -413,7 +492,7 @@ export function PayPalButtonContainer({
       }
       window.location.assign(result.approveUrl);
     } catch {
-      // Error already surfaced via setErrorMessage in createServerPaypalOrder
+      // Error surfaced via setErrorMessage in createServerPaypalOrder
     }
   }, [createServerPaypalOrder, runtimeConfig?.environment]);
 
@@ -453,6 +532,9 @@ export function PayPalButtonContainer({
         throw new Error(captureData.error || "PayPal payment verification failed");
       }
 
+      try {
+        sessionStorage.removeItem("tpf_checkout_draft");
+      } catch {}
       onClearCart();
       window.location.replace(captureData.redirectUrl);
     } catch (err: any) {
@@ -518,7 +600,8 @@ export function PayPalButtonContainer({
           Pay securely using your PayPal balance, linked bank account, or debit/credit card. Downloads are unlocked immediately upon approval.
         </p>
 
-        {/* PayPal SDK v6 Provider & Smart Button with automatic hosted checkout fallback */}
+        {/* PayPal SDK v6 Provider & Smart Button:
+            Key intentionally excludes currency so switching currencies never duplicates SDK instances */}
         <div className="pt-1 w-full min-h-[50px] relative">
           {!runtimeConfig ? (
             <div className="w-full flex items-center justify-center p-3.5 rounded-xl border border-dashed border-zinc-200 bg-zinc-50/80 text-zinc-600 text-xs min-h-[46px] animate-pulse">
@@ -542,8 +625,8 @@ export function PayPalButtonContainer({
                 handleCancel={handleCancel}
                 handleError={handleError}
                 isProcessing={isProcessing}
+                retryCount={retryCount}
                 onRetry={handleRetry}
-                onSdkStatusChange={handleSdkStatusChange}
                 currency={currency}
                 formattedTotal={formattedTotal}
               />

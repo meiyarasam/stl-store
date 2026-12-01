@@ -75,8 +75,30 @@ export default function CheckoutPage() {
   }, [cart.length, cartTotal, currency]);
 
   useEffect(() => {
+    try {
+      const savedDraft = sessionStorage.getItem("tpf_checkout_draft");
+      if (savedDraft) {
+        const parsed = JSON.parse(savedDraft);
+        if (parsed.fullName) setFullName((prev) => prev || parsed.fullName);
+        if (parsed.phone) setPhone((prev) => prev || parsed.phone);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    try {
+      if (fullName || phone) {
+        sessionStorage.setItem(
+          "tpf_checkout_draft",
+          JSON.stringify({ fullName, phone })
+        );
+      }
+    } catch {}
+  }, [fullName, phone]);
+
+  useEffect(() => {
     if (session?.user) {
-      if (session.user.name) setFullName(session.user.name);
+      if (session.user.name) setFullName((prev) => prev || session.user?.name || "");
       if (session.user.email) setEmail(session.user.email);
       if ((session.user as any).country) {
         setSelectedCountry((session.user as any).country);
