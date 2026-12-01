@@ -59,10 +59,17 @@ export async function POST(req: Request) {
         return NextResponse.json({ error: "Cart items are required" }, { status: 400 });
       }
 
-      const currency = validated.currency || "USD";
+      const currency = (validated.currency || "USD").toUpperCase();
       if (currency === "INR") {
         return NextResponse.json(
           { error: "INR transactions are processed via Razorpay. PayPal is available for international currencies." },
+          { status: 400 }
+        );
+      }
+
+      if (!["USD", "EUR", "GBP", "CAD", "AUD", "JPY"].includes(currency)) {
+        return NextResponse.json(
+          { error: `Currency ${currency} is not supported for PayPal payments.` },
           { status: 400 }
         );
       }
@@ -95,7 +102,12 @@ export async function POST(req: Request) {
     // Derive active site origin so return_url matches localhost, Vercel preview, or production domain
     let requestOrigin: string | undefined;
     try {
-      requestOrigin = req.headers.get("origin") || new URL(req.url).origin;
+      const originHeader = req.headers.get("origin");
+      const fwdHost = req.headers.get("x-forwarded-host");
+      const fwdProto = req.headers.get("x-forwarded-proto") || "https";
+      requestOrigin =
+        originHeader ||
+        (fwdHost ? `${fwdProto}://${fwdHost}` : new URL(req.url).origin);
     } catch {
       requestOrigin = undefined;
     }

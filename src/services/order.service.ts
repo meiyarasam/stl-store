@@ -277,9 +277,21 @@ export async function markOrderPaidAndGenerateDownloads({
         if (paypalOrderId) updateData.paypalOrderId = paypalOrderId;
         if (paypalCaptureId) updateData.paypalCaptureId = paypalCaptureId;
 
-        const updatedOrder = await prisma.order.update({
-          where: { id: orderId },
+        // Atomic conditional update prevents race conditions & duplicate download creation
+        const claimResult = await prisma.order.updateMany({
+          where: {
+            id: orderId,
+            paymentStatus: { not: "PAID" },
+          },
           data: updateData,
+        });
+
+        if (claimResult.count === 0) {
+          return getOrderById(order.id);
+        }
+
+        const updatedOrder = await prisma.order.findUnique({
+          where: { id: orderId },
           include: {
             items: {
               include: {
@@ -291,27 +303,37 @@ export async function markOrderPaidAndGenerateDownloads({
           },
         });
 
-        // Generate Downloads and Record Payment concurrently in parallel
+        if (!updatedOrder) {
+          return null;
+        }
+
+        const existingDownloadsCount = await prisma.download.count({
+          where: { orderId: updatedOrder.id },
+        });
+
+        // Generate Downloads (only if not yet generated) and Record Payment concurrently
         const expiresAt = new Date();
         expiresAt.setDate(expiresAt.getDate() + 365);
 
         const downloadOps: Promise<any>[] = [];
-        for (const item of updatedOrder.items) {
-          if (item.product?.files && item.product.files.length > 0) {
-            for (const file of item.product.files) {
-              downloadOps.push(
-                prisma.download.create({
-                  data: {
-                    orderId: updatedOrder.id,
-                    orderItemId: item.id,
-                    productId: item.productId,
-                    productFileId: file.id,
-                    userId: updatedOrder.userId,
-                    expiresAt,
-                    maxDownloads: 25,
-                  },
-                }).catch(() => {})
-              );
+        if (existingDownloadsCount === 0) {
+          for (const item of updatedOrder.items) {
+            if (item.product?.files && item.product.files.length > 0) {
+              for (const file of item.product.files) {
+                downloadOps.push(
+                  prisma.download.create({
+                    data: {
+                      orderId: updatedOrder.id,
+                      orderItemId: item.id,
+                      productId: item.productId,
+                      productFileId: file.id,
+                      userId: updatedOrder.userId,
+                      expiresAt,
+                      maxDownloads: 25,
+                    },
+                  }).catch(() => {})
+                );
+              }
             }
           }
         }
@@ -380,6 +402,9 @@ export async function markOrderPaidAndGenerateDownloads({
   // Local file-backed dev order update
   const localOrder = getLocalDevOrder(orderId);
   if (localOrder) {
+    if (localOrder.paymentStatus === "PAID") {
+      return getOrderById(localOrder.id);
+    }
     localOrder.paymentStatus = "PAID";
     localOrder.orderStatus = "COMPLETED";
     if (razorpayPaymentId) localOrder.razorpayPaymentId = razorpayPaymentId;

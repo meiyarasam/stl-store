@@ -76,6 +76,11 @@ export default function CheckoutPage() {
 
   useEffect(() => {
     try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("canceled") === "true") {
+        setErrorMessage("PayPal payment was canceled. Your order details and cart are still preserved below.");
+      }
+
       const savedDraft = sessionStorage.getItem("tpf_checkout_draft");
       if (savedDraft) {
         const parsed = JSON.parse(savedDraft);

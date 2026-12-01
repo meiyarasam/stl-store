@@ -58,8 +58,8 @@ export async function POST(req: Request) {
       );
     }
 
-    // 5. Anti-tampering check: If paypalOrderId was pre-attached, verify it matches
-    if (order.paypalOrderId && order.paypalOrderId !== paypalOrderId) {
+    // 5. Anti-tampering check: Verify returned PayPal order ID strictly matches attached database order
+    if (!order.paypalOrderId || order.paypalOrderId !== paypalOrderId) {
       console.error(
         `Security alert: PayPal Order mismatch for order ${order.id}. Expected ${order.paypalOrderId}, received ${paypalOrderId}`
       );

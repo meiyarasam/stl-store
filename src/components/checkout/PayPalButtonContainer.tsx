@@ -11,7 +11,7 @@ import { ShieldCheck, AlertCircle, Loader2, RefreshCw, ExternalLink } from "luci
 
 const PAYPAL_COMPONENTS: ["paypal-payments"] = ["paypal-payments"];
 const SUPPORTED_PAYPAL_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD", "JPY"];
-const MAX_SDK_RETRIES = 2;
+const MAX_SDK_RETRIES = 1;
 const RETRY_STORAGE_KEY = "tpf_paypal_retry_count";
 
 interface PayPalButtonContainerProps {
@@ -28,24 +28,22 @@ interface PayPalButtonContainerProps {
   setIsVerifyingPayment: (val: boolean) => void;
 }
 
-interface InnerCheckoutProps {
+interface EmbeddedPayPalProps {
   handleCreateOrder: () => Promise<{ orderId: string }>;
-  handleDirectCheckout: () => Promise<void>;
   handleApprove: (data: { orderId: string }) => Promise<void>;
   handleCancel: () => void;
   handleError: (err: any) => void;
-  isProcessing: boolean;
+  isEmbeddedProcessing: boolean;
   retryCount: number;
   onRetry: () => void;
   currency: string;
-  formattedTotal: string;
 }
 
 type ErrorCategory = "Browser" | "Network" | "Configuration";
 
 function classifyPayPalError(message: string): {
   category: ErrorCategory;
-  guidance: string;
+  note: string;
 } {
   const lower = message.toLowerCase();
 
@@ -58,8 +56,7 @@ function classifyPayPalError(message: string): {
   ) {
     return {
       category: "Browser",
-      guidance:
-        "Browser privacy shields, ad blockers, or third-party iframe restrictions prevented PayPal's security frame (#paypal-messaging-pixel) from completing its handshake.",
+      note: "Embedded PayPal button was blocked by browser privacy/iframe rules. Use \"Continue with PayPal\" below to pay securely.",
     };
   }
 
@@ -73,15 +70,13 @@ function classifyPayPalError(message: string): {
   ) {
     return {
       category: "Configuration",
-      guidance:
-        "PayPal SDK client credentials or environment settings could not be validated. Please use Direct PayPal Checkout below or contact support.",
+      note: "Embedded PayPal SDK configuration is unavailable. Use \"Continue with PayPal\" below to pay securely.",
     };
   }
 
   return {
     category: "Network",
-    guidance:
-      "A network timeout or connection interruption prevented loading PayPal Checkout scripts. Check your internet connection and retry.",
+    note: "Embedded PayPal button timed out loading. Use \"Continue with PayPal\" below to complete your payment.",
   };
 }
 
@@ -108,74 +103,39 @@ function setStoredRetryCount(count: number) {
 }
 
 /**
- * Inner component residing within PayPalProvider context.
- * Uses only official @paypal/react-paypal-js/sdk-v6 hooks and components.
+ * Embedded SDK v6 button observer inside PayPalProvider.
+ * Displays official embedded button on success, or a concise warning on failure
+ * while leaving the independent hosted "Continue with PayPal" button completely usable.
  */
-function PayPalCheckoutInner({
+function EmbeddedPayPalSection({
   handleCreateOrder,
-  handleDirectCheckout,
   handleApprove,
   handleCancel,
   handleError,
-  isProcessing,
+  isEmbeddedProcessing,
   retryCount,
   onRetry,
   currency,
-  formattedTotal,
-}: InnerCheckoutProps) {
+}: EmbeddedPayPalProps) {
   const { loadingStatus, error: sdkError, isHydrated } = usePayPal();
-  const [showSlowFallback, setShowSlowFallback] = useState(false);
 
   const isPending = loadingStatus === INSTANCE_LOADING_STATE.PENDING || !isHydrated;
   const isResolved = loadingStatus === INSTANCE_LOADING_STATE.RESOLVED && isHydrated && !sdkError;
   const isRejected = loadingStatus === INSTANCE_LOADING_STATE.REJECTED || sdkError !== null;
 
-  // Clear retry counter when SDK initializes successfully
   useEffect(() => {
     if (isResolved) {
       setStoredRetryCount(0);
     }
   }, [isResolved]);
 
-  // Surface hosted checkout option if the embedded SDK takes longer than 5s
-  useEffect(() => {
-    if (!isPending) {
-      setShowSlowFallback(false);
-      return;
-    }
-    const timer = setTimeout(() => setShowSlowFallback(true), 5000);
-    return () => clearTimeout(timer);
-  }, [isPending]);
-
   if (isPending) {
     return (
-      <div className="space-y-2.5 w-full">
-        <div className="w-full flex items-center justify-center p-3.5 rounded-xl border border-dashed border-zinc-200 bg-zinc-50/80 text-zinc-600 text-xs min-h-[46px] animate-pulse">
-          <div className="flex items-center gap-2">
-            <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
-            <span>Connecting to PayPal Secure Checkout ({currency})...</span>
-          </div>
+      <div className="w-full flex items-center justify-center p-3 rounded-lg border border-dashed border-zinc-200 bg-zinc-50/70 text-zinc-500 text-xs min-h-[44px]">
+        <div className="flex items-center gap-2">
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
+          <span>Loading embedded PayPal button ({currency})...</span>
         </div>
-        {showSlowFallback && (
-          <button
-            type="button"
-            disabled={isProcessing}
-            onClick={handleDirectCheckout}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#FFC439] hover:bg-[#f2ba36] disabled:opacity-60 text-[#003087] font-bold text-xs sm:text-sm transition shadow-xs cursor-pointer"
-          >
-            {isProcessing ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Redirecting to PayPal...</span>
-              </>
-            ) : (
-              <>
-                <span>Continue to PayPal Checkout ({formattedTotal})</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </>
-            )}
-          </button>
-        )}
       </div>
     );
   }
@@ -183,72 +143,38 @@ function PayPalCheckoutInner({
   if (isRejected) {
     const actualError =
       sdkError?.message ||
-      "Failed to initialize PayPal SDK component.";
-    const { category, guidance } = classifyPayPalError(actualError);
+      "Failed to initialize embedded PayPal SDK component.";
+    const { category, note } = classifyPayPalError(actualError);
     const retriesExhausted = retryCount >= MAX_SDK_RETRIES;
 
     return (
-      <div className="w-full space-y-3">
-        <div className="p-3.5 rounded-xl border border-red-200 bg-red-50/90 text-red-800 text-xs space-y-2">
-          <div className="flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-            <div className="flex-1 space-y-1 min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-semibold text-red-950">
-                  Embedded PayPal Initialization Error
-                </span>
-                <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-red-100 text-red-800 border border-red-200">
-                  {category} Issue
-                </span>
-              </div>
-              <p className="text-[11px] font-mono text-red-700 break-words">
-                {actualError}
-              </p>
-              <p className="text-[11px] text-red-800/90 leading-relaxed">
-                {guidance}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap pt-0.5">
-            {!retriesExhausted ? (
-              <button
-                type="button"
-                onClick={onRetry}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium text-[11px] transition shadow-xs cursor-pointer"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>
-                  Retry Connection ({MAX_SDK_RETRIES - retryCount} left)
-                </span>
-              </button>
-            ) : (
-              <span className="text-[11px] font-medium text-red-700">
-                Maximum retry attempts reached ({MAX_SDK_RETRIES}/{MAX_SDK_RETRIES}). Please use Direct PayPal Checkout below or disable blockers for paypal.com.
+      <div className="w-full p-3 rounded-lg border border-amber-200 bg-amber-50/80 text-amber-900 text-xs space-y-1.5">
+        <div className="flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+          <div className="flex-1 space-y-1 min-w-0">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-semibold text-amber-950">
+                Embedded PayPal Unavailable ({category})
               </span>
-            )}
+              {!retriesExhausted && (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-900 hover:text-amber-950 underline underline-offset-2 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Retry</span>
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] font-mono text-amber-800 break-words">
+              {actualError}
+            </p>
+            <p className="text-[11px] text-amber-900/90 leading-snug">
+              {note}
+            </p>
           </div>
         </div>
-
-        {/* Official PayPal Hosted Checkout fallback using the same server-verified Orders v2 API */}
-        <button
-          type="button"
-          disabled={isProcessing}
-          onClick={handleDirectCheckout}
-          className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#FFC439] hover:bg-[#f2ba36] disabled:opacity-60 text-[#003087] font-bold text-xs sm:text-sm transition shadow-sm cursor-pointer"
-        >
-          {isProcessing ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Opening PayPal Checkout...</span>
-            </>
-          ) : (
-            <>
-              <span>Pay {formattedTotal} with PayPal</span>
-              <ExternalLink className="w-4 h-4" />
-            </>
-          )}
-        </button>
       </div>
     );
   }
@@ -257,13 +183,13 @@ function PayPalCheckoutInner({
     <div className="w-full min-h-[46px] relative">
       <PayPalOneTimePaymentButton
         type="pay"
-        disabled={isProcessing}
+        disabled={isEmbeddedProcessing}
         createOrder={handleCreateOrder}
         onApprove={handleApprove}
         onCancel={handleCancel}
         onError={handleError}
       />
-      {isProcessing && (
+      {isEmbeddedProcessing && (
         <div className="absolute inset-0 bg-white/80 backdrop-blur-[1px] flex items-center justify-center rounded-lg gap-2 text-xs font-medium text-zinc-800 z-10">
           <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
           <span>Processing payment...</span>
@@ -293,7 +219,8 @@ export function PayPalButtonContainer({
   setErrorMessage,
   setIsVerifyingPayment,
 }: PayPalButtonContainerProps) {
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [isEmbeddedProcessing, setIsEmbeddedProcessing] = useState(false);
+  const [isHostedRedirecting, setIsHostedRedirecting] = useState(false);
   const [internalOrderId, setInternalOrderId] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const [retryCount, setRetryCount] = useState<number>(() => getStoredRetryCount());
@@ -310,9 +237,10 @@ export function PayPalButtonContainer({
       ? { clientId: buildClientId, environment: buildEnvironment }
       : null
   );
-  const [configError, setConfigError] = useState<string | null>(null);
+  const [sdkConfigUnavailable, setSdkConfigUnavailable] = useState(false);
 
-  // Sync server environment & clientId when NEXT_PUBLIC_PAYPAL_ENVIRONMENT is not set at build time
+  // Synchronize embedded SDK environment & clientId from server config when NEXT_PUBLIC_PAYPAL_ENVIRONMENT
+  // is missing at build time. The independent hosted checkout button does not wait on this.
   useEffect(() => {
     if (runtimeConfig) return;
 
@@ -324,7 +252,7 @@ export function PayPalButtonContainer({
         const resolvedClientId = (data?.clientId || buildClientId || "").trim();
         const resolvedEnv = normalizePayPalEnvironment(data?.environment) || "sandbox";
         if (!resolvedClientId) {
-          setConfigError("PayPal Client ID is not configured.");
+          setSdkConfigUnavailable(true);
           return;
         }
         setRuntimeConfig({
@@ -340,7 +268,7 @@ export function PayPalButtonContainer({
             environment: buildEnvironment || "sandbox",
           });
         } else {
-          setConfigError("Unable to load PayPal configuration.");
+          setSdkConfigUnavailable(true);
         }
       });
 
@@ -382,10 +310,7 @@ export function PayPalButtonContainer({
     setStoredRetryCount(nextCount);
     setRetryCount(nextCount);
     latestPropsRef.current.setErrorMessage(null);
-    setIsProcessing(false);
 
-    // If the PayPal script never loaded (window.paypal is absent), remounting PayPalProvider
-    // cleanly re-runs loadCoreSdkScript without duplicate script tags or CustomElement errors.
     const hasLoadedCoreScript =
       typeof window !== "undefined" && Boolean((window as any).paypal);
 
@@ -394,15 +319,12 @@ export function PayPalButtonContainer({
       return;
     }
 
-    // If core already loaded and poisoned its internal module state (e.g. pixelReady timeout),
-    // a clean reload is the only supported recovery that avoids internal SDK mutation or
-    // CustomElementRegistry duplicate registration errors. Form draft & cart remain persisted.
     if (typeof window !== "undefined") {
       window.location.reload();
     }
   }, [retryCount]);
 
-  const createServerPaypalOrder = useCallback(async (): Promise<{
+  const createServerPaypalOrder = useCallback(async (mode: "embedded" | "hosted"): Promise<{
     orderId: string;
     paypalOrderId: string;
     approveUrl?: string;
@@ -434,7 +356,11 @@ export function PayPalButtonContainer({
       throw new Error(err);
     }
 
-    setIsProcessing(true);
+    if (mode === "embedded") {
+      setIsEmbeddedProcessing(true);
+    } else {
+      setIsHostedRedirecting(true);
+    }
 
     try {
       const res = await fetch("/api/payments/paypal/create", {
@@ -470,31 +396,34 @@ export function PayPalButtonContainer({
     } catch (err: any) {
       console.error("PayPal order creation error:", err);
       setErr(err.message || "Failed to initiate PayPal checkout.");
-      setIsProcessing(false);
+      if (mode === "embedded") {
+        setIsEmbeddedProcessing(false);
+      } else {
+        setIsHostedRedirecting(false);
+      }
       throw err;
     }
   }, []);
 
   const handleCreateOrder = useCallback(async (): Promise<{ orderId: string }> => {
-    const result = await createServerPaypalOrder();
+    const result = await createServerPaypalOrder("embedded");
     return { orderId: result.paypalOrderId };
   }, [createServerPaypalOrder]);
 
-  const handleDirectCheckout = useCallback(async () => {
+  const handleContinueWithPayPal = useCallback(async () => {
     try {
-      const result = await createServerPaypalOrder();
+      const result = await createServerPaypalOrder("hosted");
       if (!result.approveUrl) {
-        const envPrefix = runtimeConfig?.environment === "production" ? "www" : "www.sandbox";
-        window.location.assign(
-          `https://${envPrefix}.paypal.com/checkoutnow?token=${encodeURIComponent(result.paypalOrderId)}`
-        );
-        return;
+        throw new Error("PayPal approval URL was not returned by the server.");
       }
       window.location.assign(result.approveUrl);
-    } catch {
-      // Error surfaced via setErrorMessage in createServerPaypalOrder
+    } catch (err: any) {
+      setIsHostedRedirecting(false);
+      if (err?.message) {
+        latestPropsRef.current.setErrorMessage(err.message);
+      }
     }
-  }, [createServerPaypalOrder, runtimeConfig?.environment]);
+  }, [createServerPaypalOrder]);
 
   const handleApprove = useCallback(async (data: { orderId: string }) => {
     const {
@@ -504,7 +433,7 @@ export function PayPalButtonContainer({
     } = latestPropsRef.current;
 
     setVerifying(true);
-    setIsProcessing(true);
+    setIsEmbeddedProcessing(true);
     setErr(null);
 
     const targetOrderId = orderIdRef.current || internalOrderId;
@@ -512,7 +441,7 @@ export function PayPalButtonContainer({
     if (!targetOrderId) {
       setErr("Order reference was lost. Please check your account or contact support.");
       setVerifying(false);
-      setIsProcessing(false);
+      setIsEmbeddedProcessing(false);
       return;
     }
 
@@ -541,12 +470,12 @@ export function PayPalButtonContainer({
       console.error("PayPal capture error:", err);
       setErr(err.message || "Payment verification failed. Please try again or contact support.");
       setVerifying(false);
-      setIsProcessing(false);
+      setIsEmbeddedProcessing(false);
     }
   }, [internalOrderId]);
 
   const handleCancel = useCallback(() => {
-    setIsProcessing(false);
+    setIsEmbeddedProcessing(false);
   }, []);
 
   const handleError = useCallback((err: any) => {
@@ -554,17 +483,8 @@ export function PayPalButtonContainer({
     if (err?.message && !err.message.includes("closed")) {
       latestPropsRef.current.setErrorMessage(err.message);
     }
-    setIsProcessing(false);
+    setIsEmbeddedProcessing(false);
   }, []);
-
-  if (configError) {
-    return (
-      <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-2">
-        <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
-        <span>{configError}</span>
-      </div>
-    );
-  }
 
   const isSupportedCurrency = SUPPORTED_PAYPAL_CURRENCIES.includes(currency.toUpperCase());
   if (!isSupportedCurrency) {
@@ -580,7 +500,7 @@ export function PayPalButtonContainer({
 
   return (
     <div className="space-y-3 w-full">
-      <div className="p-3.5 sm:p-4 rounded-xl border border-zinc-200 bg-white shadow-xs space-y-3">
+      <div className="p-3.5 sm:p-4 rounded-xl border border-zinc-200 bg-white shadow-xs space-y-3.5">
         <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-2.5">
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-zinc-900">
@@ -600,14 +520,18 @@ export function PayPalButtonContainer({
           Pay securely using your PayPal balance, linked bank account, or debit/credit card. Downloads are unlocked immediately upon approval.
         </p>
 
-        {/* PayPal SDK v6 Provider & Smart Button:
-            Key intentionally excludes currency so switching currencies never duplicates SDK instances */}
-        <div className="pt-1 w-full min-h-[50px] relative">
-          {!runtimeConfig ? (
-            <div className="w-full flex items-center justify-center p-3.5 rounded-xl border border-dashed border-zinc-200 bg-zinc-50/80 text-zinc-600 text-xs min-h-[46px] animate-pulse">
+        {/* Embedded PayPal SDK v6 Express Checkout (does not block hosted checkout below) */}
+        <div className="w-full relative">
+          {sdkConfigUnavailable ? (
+            <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/80 text-amber-900 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-amber-700" />
+              <span>Embedded PayPal button configuration unavailable. Use &quot;Continue with PayPal&quot; below.</span>
+            </div>
+          ) : !runtimeConfig ? (
+            <div className="w-full flex items-center justify-center p-3 rounded-lg border border-dashed border-zinc-200 bg-zinc-50/70 text-zinc-500 text-xs min-h-[44px]">
               <div className="flex items-center gap-2">
-                <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
-                <span>Preparing PayPal Checkout ({currency})...</span>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
+                <span>Initializing PayPal SDK ({currency})...</span>
               </div>
             </div>
           ) : (
@@ -618,23 +542,50 @@ export function PayPalButtonContainer({
               components={PAYPAL_COMPONENTS}
               pageType="checkout"
             >
-              <PayPalCheckoutInner
+              <EmbeddedPayPalSection
                 handleCreateOrder={handleCreateOrder}
-                handleDirectCheckout={handleDirectCheckout}
                 handleApprove={handleApprove}
                 handleCancel={handleCancel}
                 handleError={handleError}
-                isProcessing={isProcessing}
+                isEmbeddedProcessing={isEmbeddedProcessing}
                 retryCount={retryCount}
                 onRetry={handleRetry}
                 currency={currency}
-                formattedTotal={formattedTotal}
               />
             </PayPalProvider>
           )}
         </div>
 
-        <div className="flex items-center justify-center gap-1.5 pt-1 text-[10px] text-zinc-400">
+        <div className="relative flex items-center py-0.5">
+          <div className="flex-grow border-t border-zinc-200" />
+          <span className="shrink mx-2.5 text-[10px] uppercase tracking-wider font-semibold text-zinc-400">
+            or hosted PayPal checkout
+          </span>
+          <div className="flex-grow border-t border-zinc-200" />
+        </div>
+
+        {/* Independent Hosted PayPal Checkout: Always visible & usable even if SDK v6 / pixelReady fails */}
+        <button
+          type="button"
+          data-testid="hosted-paypal-button"
+          disabled={isHostedRedirecting}
+          onClick={handleContinueWithPayPal}
+          className="w-full min-h-[46px] flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-[#FFC439] hover:bg-[#f2ba36] disabled:opacity-60 text-[#003087] font-bold text-xs sm:text-sm transition shadow-sm cursor-pointer"
+        >
+          {isHostedRedirecting ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Redirecting to PayPal...</span>
+            </>
+          ) : (
+            <>
+              <span>Continue with PayPal</span>
+              <ExternalLink className="w-4 h-4" />
+            </>
+          )}
+        </button>
+
+        <div className="flex items-center justify-center gap-1.5 pt-0.5 text-[10px] text-zinc-400">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
           <span>Encrypted 256-bit PayPal Transaction · Buyer Protection</span>
         </div>
