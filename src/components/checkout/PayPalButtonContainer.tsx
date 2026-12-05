@@ -191,6 +191,12 @@ export function PayPalButtonContainer({
   const [isConfigured, setIsConfigured] = useState(true);
   const [internalOrderId, setInternalOrderId] = useState<string | null>(null);
   const orderIdRef = useRef<string | null>(null);
+  const paypalToInternalOrderRef = useRef<Map<string, string>>(new Map());
+  const createInFlightRef = useRef<Promise<{
+    orderId: string;
+    paypalOrderId: string;
+    approveUrl?: string;
+  }> | null>(null);
   const popupPollRef = useRef<number | null>(null);
   const popupWindowRef = useRef<Window | null>(null);
 
@@ -215,7 +221,16 @@ export function PayPalButtonContainer({
   }, []);
 
   useEffect(() => {
+    const handlePageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) {
+        setIsHostedRedirecting(false);
+        setIsEmbeddedProcessing(false);
+        setIsExpressPopupActive(false);
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
     return () => {
+      window.removeEventListener("pageshow", handlePageShow);
       clearPopupMonitor();
     };
   }, [clearPopupMonitor]);
@@ -292,80 +307,149 @@ export function PayPalButtonContainer({
     paypalOrderId: string;
     approveUrl?: string;
   }> => {
-    const {
-      fullName: name,
-      email: mail,
-      phone: tel,
-      selectedCountry: countryCode,
-      currency: activeCurrency,
-      cart: items,
-      setErrorMessage: setErr,
-    } = latestPropsRef.current;
-
-    setErr(null);
-
-    const trimmedName = name.trim();
-    const trimmedEmail = mail.trim();
-
-    if (!trimmedName || !trimmedEmail) {
-      const err = "Please enter your name and email address before proceeding with PayPal.";
-      setErr(err);
-      throw new Error(err);
+    if (createInFlightRef.current) {
+      return createInFlightRef.current;
     }
 
-    if (items.length === 0) {
-      const err = "Your cart is empty.";
-      setErr(err);
-      throw new Error(err);
-    }
+    const run = (async () => {
+      const {
+        fullName: name,
+        email: mail,
+        phone: tel,
+        selectedCountry: countryCode,
+        currency: activeCurrency,
+        cart: items,
+        setErrorMessage: setErr,
+      } = latestPropsRef.current;
 
-    if (mode === "embedded") {
-      setIsEmbeddedProcessing(true);
-    } else {
-      setIsHostedRedirecting(true);
-    }
+      setErr(null);
 
-    try {
-      const res = await fetch("/api/payments/paypal/create", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customerName: trimmedName,
-          customerEmail: trimmedEmail,
-          customerPhone: tel?.trim() || undefined,
-          customerCountry: countryCode,
-          currency: activeCurrency,
-          items: items.map((i) => ({
-            productId: i.product.id,
-            quantity: i.quantity,
-          })),
-        }),
-      });
+      const trimmedName = name.trim();
+      const trimmedEmail = mail.trim();
 
-      const data = await res.json();
-
-      if (!res.ok || !data.success || !data.paypalOrderId) {
-        throw new Error(data.error || "Failed to create PayPal order");
+      if (!trimmedName || !trimmedEmail) {
+        const err = "Please enter your name and email address before proceeding with PayPal.";
+        setErr(err);
+        throw new Error(err);
       }
 
-      setInternalOrderId(data.orderId);
-      orderIdRef.current = data.orderId;
+      if (items.length === 0) {
+        const err = "Your cart is empty.";
+        setErr(err);
+        throw new Error(err);
+      }
 
-      return {
-        orderId: data.orderId,
-        paypalOrderId: data.paypalOrderId,
-        approveUrl: data.approveUrl,
-      };
-    } catch (err: any) {
-      console.error("PayPal order creation error:", err);
-      setErr(err.message || "Failed to initiate PayPal checkout.");
       if (mode === "embedded") {
-        setIsEmbeddedProcessing(false);
+        setIsEmbeddedProcessing(true);
       } else {
-        setIsHostedRedirecting(false);
+        setIsHostedRedirecting(true);
       }
-      throw err;
-    }
+
+      const cartFingerprint = `${activeCurrency.toUpperCase()}:${items
+        .map((i) => `${i.product.id}x${i.quantity}`)
+        .sort()
+        .join(",")}`;
+
+      let pendingInternalOrderId: string | undefined;
+      try {
+        const cached = sessionStorage.getItem("tpf_paypal_pending_order");
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed?.fingerprint === cartFingerprint && parsed?.orderId) {
+            pendingInternalOrderId = parsed.orderId;
+          }
+        }
+      } catch {}
+
+      try {
+        const requestBody = pendingInternalOrderId
+          ? { orderId: pendingInternalOrderId }
+          : {
+              customerName: trimmedName,
+              customerEmail: trimmedEmail,
+              customerPhone: tel?.trim() || undefined,
+              customerCountry: countryCode,
+              currency: activeCurrency,
+              items: items.map((i) => ({
+                productId: i.product.id,
+                quantity: i.quantity,
+              })),
+            };
+
+        let res = await fetch("/api/payments/paypal/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(requestBody),
+        });
+        let data = await res.json();
+
+        // If cached pending order was rejected (stale/paid/different status), create a fresh pending order once
+        if (pendingInternalOrderId && (!res.ok || !data.success)) {
+          try {
+            sessionStorage.removeItem("tpf_paypal_pending_order");
+          } catch {}
+          if (data?.redirectUrl) {
+            window.location.replace(data.redirectUrl);
+            throw new Error(data.error || "Order has already been paid");
+          }
+          res = await fetch("/api/payments/paypal/create", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              customerName: trimmedName,
+              customerEmail: trimmedEmail,
+              customerPhone: tel?.trim() || undefined,
+              customerCountry: countryCode,
+              currency: activeCurrency,
+              items: items.map((i) => ({
+                productId: i.product.id,
+                quantity: i.quantity,
+              })),
+            }),
+          });
+          data = await res.json();
+        }
+
+        if (!res.ok || !data.success || !data.paypalOrderId) {
+          throw new Error(data.error || "Failed to create PayPal order");
+        }
+
+        setInternalOrderId(data.orderId);
+        orderIdRef.current = data.orderId;
+        paypalToInternalOrderRef.current.set(data.paypalOrderId, data.orderId);
+
+        try {
+          sessionStorage.setItem(
+            "tpf_paypal_pending_order",
+            JSON.stringify({
+              orderId: data.orderId,
+              paypalOrderId: data.paypalOrderId,
+              fingerprint: cartFingerprint,
+            })
+          );
+        } catch {}
+
+        return {
+          orderId: data.orderId,
+          paypalOrderId: data.paypalOrderId,
+          approveUrl: data.approveUrl,
+        };
+      } catch (err: any) {
+        console.error("PayPal order creation error:", err);
+        setErr(err.message || "Failed to initiate PayPal checkout.");
+        if (mode === "embedded") {
+          setIsEmbeddedProcessing(false);
+        } else {
+          setIsHostedRedirecting(false);
+        }
+        throw err;
+      } finally {
+        createInFlightRef.current = null;
+      }
+    })();
+
+    createInFlightRef.current = run;
+    return run;
   }, []);
 
   const handleCreateOrder = useCallback(async (): Promise<{ orderId: string }> => {
@@ -399,7 +483,10 @@ export function PayPalButtonContainer({
     setIsEmbeddedProcessing(true);
     setErr(null);
 
-    const targetOrderId = orderIdRef.current || internalOrderId;
+    const targetOrderId =
+      paypalToInternalOrderRef.current.get(data.orderId) ||
+      orderIdRef.current ||
+      internalOrderId;
 
     if (!targetOrderId) {
       setErr("Order reference was lost. Please check your account or contact support.");
@@ -426,6 +513,7 @@ export function PayPalButtonContainer({
 
       try {
         sessionStorage.removeItem("tpf_checkout_draft");
+        sessionStorage.removeItem("tpf_paypal_pending_order");
       } catch {}
       onClearCart();
       window.location.replace(captureData.redirectUrl);
@@ -549,6 +637,7 @@ export function PayPalButtonContainer({
             popupWindowRef.current = null;
             try {
               sessionStorage.removeItem("tpf_checkout_draft");
+              sessionStorage.removeItem("tpf_paypal_pending_order");
             } catch {}
             onClearCart();
             setVerifying(true);

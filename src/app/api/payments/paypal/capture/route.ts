@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth/authOptions";
 import { paypalCaptureOrderSchema } from "@/schemas";
-import { getOrderById, markOrderPaidAndGenerateDownloads } from "@/lib/database/orders";
+import {
+  getOrderById,
+  markOrderPaidAndGenerateDownloads,
+  recordPaypalPaymentFailure,
+} from "@/lib/database/orders";
 import { capturePaypalOrder } from "@/services/paypal.service";
 import { sendEmail, generateOrderConfirmationEmail } from "@/lib/email/resend";
 import { formatPrice } from "@/lib/currency/currencies";
@@ -78,6 +82,17 @@ export async function POST(req: Request) {
     });
 
     if (!captureResult.success || !captureResult.captureId) {
+      if (captureResult.status !== "COMPLETED") {
+        await recordPaypalPaymentFailure({
+          orderId: order.id,
+          paypalOrderId,
+          paypalCaptureId: captureResult.captureId,
+          reason: captureResult.error || `PayPal capture status: ${captureResult.status}`,
+          markOrderFailed: false,
+          rawResponse: captureResult.raw,
+        });
+      }
+
       return NextResponse.json(
         {
           error: captureResult.error || "PayPal payment capture failed or was declined.",
@@ -99,6 +114,10 @@ export async function POST(req: Request) {
     if (!updatedOrder) {
       return NextResponse.json({ error: "Failed to update order fulfillment records." }, { status: 500 });
     }
+
+    console.info(
+      `[PayPal] Capture completed: internal=${updatedOrder.id}, paypal=${paypalOrderId}, capture=${captureResult.captureId}, status=${updatedOrder.paymentStatus}`
+    );
 
     // 8. Dispatch confirmation email asynchronously (does not block response)
     const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";

@@ -63,6 +63,7 @@ function PayPalReturnProcessor() {
         setStatus("success");
         try {
           sessionStorage.removeItem("tpf_checkout_draft");
+          sessionStorage.removeItem("tpf_paypal_pending_order");
         } catch {}
         clearCart();
         window.location.replace(data.redirectUrl || `/payment/success?orderId=${orderId}`);

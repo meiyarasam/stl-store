@@ -108,12 +108,21 @@ export default async function AccountOrdersPage() {
                 </div>
 
                 <div className="pt-2 flex justify-end gap-2 text-xs">
-                  <Link
-                    href={`/payment/success?orderId=${order.id}`}
-                    className="px-3 py-1.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded font-medium transition-colors"
-                  >
-                    View Receipt & Downloads
-                  </Link>
+                  {order.paymentStatus === "PAID" ? (
+                    <Link
+                      href={`/payment/success?orderId=${order.id}`}
+                      className="px-3 py-1.5 bg-zinc-100 hover:bg-zinc-200 text-zinc-800 rounded font-medium transition-colors"
+                    >
+                      View Receipt &amp; Downloads
+                    </Link>
+                  ) : (
+                    <Link
+                      href="/checkout"
+                      className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded font-medium transition-colors"
+                    >
+                      Payment {order.paymentStatus} · Return to Checkout
+                    </Link>
+                  )}
                 </div>
               </div>
             ))}

@@ -208,22 +208,197 @@ export async function attachRazorpayOrderId(orderId: string, razorpayOrderId: st
 export async function attachPaypalOrderId(orderId: string, paypalOrderId: string) {
   const dbOnline = await isDatabaseReachable();
   if (dbOnline) {
-    try {
-      await prisma.order.update({
-        where: { id: orderId },
-        data: { paypalOrderId },
-      });
-      return;
-    } catch (err) {
-      console.warn("attachPaypalOrderId error:", err);
+    const updated = await prisma.order.update({
+      where: { id: orderId },
+      data: { paypalOrderId },
+    });
+    if (!updated?.paypalOrderId) {
+      throw new Error(`Failed to persist PayPal order mapping for order ${orderId}`);
     }
+    return;
   }
 
   const local = getLocalDevOrder(orderId);
   if (local) {
     (local as any).paypalOrderId = paypalOrderId;
     saveLocalDevOrder(local);
+    return;
   }
+
+  throw new Error(`Unable to attach PayPal order ID: order ${orderId} not found.`);
+}
+
+export async function findOrderByPaypalOrderId(paypalOrderId: string): Promise<OrderDTO | null> {
+  if (!paypalOrderId) return null;
+  const dbOnline = await isDatabaseReachable();
+  if (dbOnline) {
+    const o = await prisma.order.findUnique({
+      where: { paypalOrderId },
+      include: { items: true },
+    });
+    if (o) {
+      return {
+        id: o.id,
+        orderNumber: o.orderNumber,
+        userId: o.userId,
+        customerEmail: o.customerEmail,
+        customerName: o.customerName,
+        customerPhone: o.customerPhone,
+        customerCountry: o.customerCountry,
+        currency: o.currency as CurrencyCode,
+        subtotal: Number(o.subtotal),
+        discount: Number(o.discount),
+        tax: Number(o.tax),
+        total: Number(o.total),
+        paymentStatus: o.paymentStatus as PaymentStatusType,
+        orderStatus: o.orderStatus as OrderStatusType,
+        razorpayOrderId: o.razorpayOrderId,
+        razorpayPaymentId: o.razorpayPaymentId,
+        paypalOrderId: o.paypalOrderId,
+        paypalCaptureId: o.paypalCaptureId,
+        paymentMethod: o.paymentMethod,
+        paidAt: o.paidAt?.toISOString() || null,
+        createdAt: o.createdAt.toISOString(),
+        items: o.items.map((i: any) => ({
+          id: i.id,
+          productId: i.productId,
+          productTitle: i.productTitle,
+          productSlug: i.productSlug,
+          currency: i.currency as CurrencyCode,
+          unitPrice: Number(i.unitPrice),
+          quantity: i.quantity,
+          total: Number(i.total),
+        })),
+      };
+    }
+  }
+
+  const allLocal = getAllLocalDevOrders();
+  const matchedLocal = allLocal.find((o: any) => o.paypalOrderId === paypalOrderId);
+  if (matchedLocal) {
+    return {
+      ...matchedLocal,
+      currency: matchedLocal.currency as CurrencyCode,
+      paymentStatus: matchedLocal.paymentStatus as PaymentStatusType,
+      orderStatus: matchedLocal.orderStatus as OrderStatusType,
+      paypalOrderId: (matchedLocal as any).paypalOrderId || null,
+      paypalCaptureId: (matchedLocal as any).paypalCaptureId || null,
+      items: matchedLocal.items.map((i: any) => ({ ...i, currency: i.currency as CurrencyCode })),
+    };
+  }
+
+  return null;
+}
+
+export async function recordPaypalPaymentFailure({
+  orderId,
+  paypalOrderId,
+  paypalCaptureId,
+  reason,
+  markOrderFailed = false,
+  rawResponse,
+}: {
+  orderId: string;
+  paypalOrderId?: string;
+  paypalCaptureId?: string;
+  reason: string;
+  markOrderFailed?: boolean;
+  rawResponse?: unknown;
+}) {
+  const dbOnline = await isDatabaseReachable();
+  if (!dbOnline) return;
+
+  try {
+    const existing = await prisma.order.findUnique({ where: { id: orderId } });
+    if (!existing || existing.paymentStatus === "PAID" || existing.paymentStatus === "REFUNDED") {
+      return;
+    }
+
+    await prisma.$transaction(
+      async (tx) => {
+        if (markOrderFailed) {
+          await tx.order.updateMany({
+            where: { id: orderId, paymentStatus: "PENDING" },
+            data: { paymentStatus: "FAILED" },
+          });
+        }
+
+        const existingCapturePayment = paypalCaptureId
+          ? await tx.payment.findUnique({ where: { paypalCaptureId } })
+          : null;
+
+        if (existingCapturePayment) {
+          if (existingCapturePayment.status !== "PAID") {
+            await tx.payment.update({
+              where: { id: existingCapturePayment.id },
+              data: {
+                status: "FAILED",
+                failureReason: reason.slice(0, 1000),
+                rawResponse: rawResponse
+                  ? JSON.stringify(rawResponse).slice(0, 4000)
+                  : existingCapturePayment.rawResponse,
+              },
+            });
+          }
+          return;
+        }
+
+        await tx.payment.create({
+          data: {
+            orderId: existing.id,
+            gateway: "PAYPAL",
+            paypalOrderId: paypalOrderId || existing.paypalOrderId || null,
+            paypalCaptureId: paypalCaptureId || null,
+            amount: existing.total,
+            currency: existing.currency,
+            status: "FAILED",
+            paymentMethod: "PayPal",
+            failureReason: reason.slice(0, 1000),
+            rawResponse: rawResponse ? JSON.stringify(rawResponse).slice(0, 4000) : null,
+          },
+        });
+      },
+      { maxWait: 15000, timeout: 25000 }
+    );
+  } catch (err) {
+    console.warn("recordPaypalPaymentFailure notice:", err);
+  }
+}
+
+export async function markOrderRefunded({
+  orderId,
+  paypalCaptureId,
+  reason,
+}: {
+  orderId: string;
+  paypalCaptureId?: string;
+  reason?: string;
+}) {
+  const dbOnline = await isDatabaseReachable();
+  if (!dbOnline) return;
+
+  await prisma.$transaction(
+    async (tx) => {
+      await tx.order.updateMany({
+        where: { id: orderId, paymentStatus: "PAID" },
+        data: {
+          paymentStatus: "REFUNDED",
+          orderStatus: "REFUNDED",
+        },
+      });
+
+      if (paypalCaptureId) {
+        await tx.payment.updateMany({
+          where: { orderId, paypalCaptureId },
+          data: {
+            status: "REFUNDED",
+            failureReason: reason || "Refunded via PayPal",
+          },
+        });
+      }
+    },
+    { maxWait: 15000, timeout: 25000 }
+  );
 }
 
 export async function markOrderPaidAndGenerateDownloads({
@@ -246,8 +421,9 @@ export async function markOrderPaidAndGenerateDownloads({
   const dbOnline = await isDatabaseReachable();
 
   if (dbOnline) {
-    try {
-      const order = await prisma.order.findUnique({
+    // Perform read-only lookups outside the interactive transaction to avoid long RTTs inside PgBouncer
+    const [order, existingPayment] = await Promise.all([
+      prisma.order.findUnique({
         where: { id: orderId },
         include: {
           items: {
@@ -257,145 +433,186 @@ export async function markOrderPaidAndGenerateDownloads({
               },
             },
           },
+          downloads: {
+            select: { id: true },
+          },
         },
+      }),
+      paypalCaptureId
+        ? prisma.payment.findUnique({ where: { paypalCaptureId } })
+        : razorpayPaymentId
+          ? prisma.payment.findUnique({ where: { razorpayPaymentId } })
+          : Promise.resolve(null),
+    ]);
+
+    if (order) {
+      const toOrderDto = (
+        o: typeof order,
+        overrides?: Partial<{
+          paymentStatus: PaymentStatusType;
+          orderStatus: OrderStatusType;
+          paymentMethod: string | null;
+          paidAt: Date | null;
+          razorpayPaymentId: string | null;
+          paypalOrderId: string | null;
+          paypalCaptureId: string | null;
+        }>
+      ): OrderDTO => ({
+        id: o.id,
+        orderNumber: o.orderNumber,
+        userId: o.userId,
+        customerEmail: o.customerEmail,
+        customerName: o.customerName,
+        customerPhone: o.customerPhone,
+        customerCountry: o.customerCountry,
+        currency: o.currency as CurrencyCode,
+        subtotal: Number(o.subtotal),
+        discount: Number(o.discount),
+        tax: Number(o.tax),
+        total: Number(o.total),
+        paymentStatus: (overrides?.paymentStatus ?? o.paymentStatus) as PaymentStatusType,
+        orderStatus: (overrides?.orderStatus ?? o.orderStatus) as OrderStatusType,
+        razorpayOrderId: o.razorpayOrderId,
+        razorpayPaymentId: overrides?.razorpayPaymentId ?? o.razorpayPaymentId,
+        paypalOrderId: overrides?.paypalOrderId ?? o.paypalOrderId,
+        paypalCaptureId: overrides?.paypalCaptureId ?? o.paypalCaptureId,
+        paymentMethod: overrides?.paymentMethod ?? o.paymentMethod,
+        paidAt: (overrides?.paidAt !== undefined ? overrides.paidAt : o.paidAt)?.toISOString() || null,
+        createdAt: o.createdAt.toISOString(),
+        items: o.items.map((i: any) => ({
+          id: i.id,
+          productId: i.productId,
+          productTitle: i.productTitle,
+          productSlug: i.productSlug,
+          currency: i.currency as CurrencyCode,
+          unitPrice: Number(i.unitPrice),
+          quantity: i.quantity,
+          total: Number(i.total),
+        })),
       });
 
-      if (order) {
-        if (order.paymentStatus === "PAID") {
-          return getOrderById(order.id);
-        }
+      if (order.paymentStatus === "PAID" || order.paymentStatus === "REFUNDED") {
+        return toOrderDto(order);
+      }
 
-        const updateData: any = {
-          paymentStatus: "PAID",
-          orderStatus: "COMPLETED",
-          paymentMethod,
-          paidAt: new Date(),
-        };
+      const paidAt = new Date();
+      const updateData: any = {
+        paymentStatus: "PAID",
+        orderStatus: "COMPLETED",
+        paymentMethod,
+        paidAt,
+      };
 
-        if (razorpayPaymentId) updateData.razorpayPaymentId = razorpayPaymentId;
-        if (razorpaySignature) updateData.razorpaySignature = razorpaySignature;
-        if (paypalOrderId) updateData.paypalOrderId = paypalOrderId;
-        if (paypalCaptureId) updateData.paypalCaptureId = paypalCaptureId;
+      if (razorpayPaymentId) updateData.razorpayPaymentId = razorpayPaymentId;
+      if (razorpaySignature) updateData.razorpaySignature = razorpaySignature;
+      if (paypalOrderId) updateData.paypalOrderId = paypalOrderId;
+      if (paypalCaptureId) updateData.paypalCaptureId = paypalCaptureId;
 
-        // Atomic conditional update prevents race conditions & duplicate download creation
-        const claimResult = await prisma.order.updateMany({
-          where: {
-            id: orderId,
-            paymentStatus: { not: "PAID" },
-          },
-          data: updateData,
-        });
+      const expiresAt = new Date();
+      expiresAt.setDate(expiresAt.getDate() + 365);
 
-        if (claimResult.count === 0) {
-          return getOrderById(order.id);
-        }
+      const downloadRows: {
+        orderId: string;
+        orderItemId: string;
+        productId: string;
+        productFileId: string;
+        userId: string | null;
+        expiresAt: Date;
+        maxDownloads: number;
+      }[] = [];
 
-        const updatedOrder = await prisma.order.findUnique({
-          where: { id: orderId },
-          include: {
-            items: {
-              include: {
-                product: {
-                  include: { files: true },
-                },
-              },
-            },
-          },
-        });
-
-        if (!updatedOrder) {
-          return null;
-        }
-
-        const existingDownloadsCount = await prisma.download.count({
-          where: { orderId: updatedOrder.id },
-        });
-
-        // Generate Downloads (only if not yet generated) and Record Payment concurrently
-        const expiresAt = new Date();
-        expiresAt.setDate(expiresAt.getDate() + 365);
-
-        const downloadOps: Promise<any>[] = [];
-        if (existingDownloadsCount === 0) {
-          for (const item of updatedOrder.items) {
-            if (item.product?.files && item.product.files.length > 0) {
-              for (const file of item.product.files) {
-                downloadOps.push(
-                  prisma.download.create({
-                    data: {
-                      orderId: updatedOrder.id,
-                      orderItemId: item.id,
-                      productId: item.productId,
-                      productFileId: file.id,
-                      userId: updatedOrder.userId,
-                      expiresAt,
-                      maxDownloads: 25,
-                    },
-                  }).catch(() => {})
-                );
-              }
+      if (order.downloads.length === 0) {
+        for (const item of order.items) {
+          if (item.product?.files && item.product.files.length > 0) {
+            for (const file of item.product.files) {
+              downloadRows.push({
+                orderId: order.id,
+                orderItemId: item.id,
+                productId: item.productId,
+                productFileId: file.id,
+                userId: order.userId,
+                expiresAt,
+                maxDownloads: 25,
+              });
             }
           }
         }
-
-        const paymentOp = prisma.payment.create({
-          data: {
-            orderId: updatedOrder.id,
-            gateway: gateway || (paypalCaptureId ? "PAYPAL" : "RAZORPAY"),
-            razorpayOrderId: updatedOrder.razorpayOrderId || null,
-            razorpayPaymentId: razorpayPaymentId || null,
-            razorpaySignature: razorpaySignature || null,
-            paypalOrderId: paypalOrderId || updatedOrder.paypalOrderId || null,
-            paypalCaptureId: paypalCaptureId || null,
-            amount: updatedOrder.total,
-            currency: updatedOrder.currency,
-            status: "PAID",
-            paymentMethod,
-          },
-        }).catch((err) => {
-          console.warn("Payment recording notice:", err);
-        });
-
-        // Await all writes concurrently
-        await Promise.all([paymentOp, ...downloadOps]);
-
-        // Return order directly without redundant roundtrip query
-        return {
-          id: updatedOrder.id,
-          orderNumber: updatedOrder.orderNumber,
-          userId: updatedOrder.userId,
-          customerEmail: updatedOrder.customerEmail,
-          customerName: updatedOrder.customerName,
-          customerPhone: updatedOrder.customerPhone,
-          customerCountry: updatedOrder.customerCountry,
-          currency: updatedOrder.currency as CurrencyCode,
-          subtotal: Number(updatedOrder.subtotal),
-          discount: Number(updatedOrder.discount),
-          tax: Number(updatedOrder.tax),
-          total: Number(updatedOrder.total),
-          paymentStatus: "PAID",
-          orderStatus: "COMPLETED",
-          razorpayOrderId: updatedOrder.razorpayOrderId,
-          razorpayPaymentId: updatedOrder.razorpayPaymentId,
-          paypalOrderId: updatedOrder.paypalOrderId,
-          paypalCaptureId: updatedOrder.paypalCaptureId,
-          paymentMethod: updatedOrder.paymentMethod,
-          paidAt: updatedOrder.paidAt ? updatedOrder.paidAt.toISOString() : null,
-          createdAt: updatedOrder.createdAt.toISOString(),
-          items: updatedOrder.items.map((i: any) => ({
-            id: i.id,
-            productId: i.productId,
-            productTitle: i.productTitle,
-            productSlug: i.productSlug,
-            currency: i.currency as CurrencyCode,
-            unitPrice: Number(i.unitPrice),
-            quantity: i.quantity,
-            total: Number(i.total),
-          })),
-        };
       }
-    } catch (err) {
-      console.warn("Prisma payment update notice:", err);
+
+      const claimed = await prisma.$transaction(
+        async (tx) => {
+          // Atomic conditional claim prevents race conditions, duplicate downloads, or overwriting REFUNDED orders
+          const claimResult = await tx.order.updateMany({
+            where: {
+              id: orderId,
+              paymentStatus: { notIn: ["PAID", "REFUNDED"] },
+            },
+            data: updateData,
+          });
+
+          if (claimResult.count === 0) {
+            return false;
+          }
+
+          if (downloadRows.length > 0) {
+            await tx.download.createMany({
+              data: downloadRows,
+              skipDuplicates: true,
+            });
+          }
+
+          if (existingPayment) {
+            if (existingPayment.status !== "PAID") {
+              await tx.payment.update({
+                where: { id: existingPayment.id },
+                data: {
+                  orderId: order.id,
+                  gateway: gateway || existingPayment.gateway,
+                  paypalOrderId: paypalOrderId || order.paypalOrderId || existingPayment.paypalOrderId,
+                  amount: order.total,
+                  currency: order.currency,
+                  status: "PAID",
+                  paymentMethod,
+                  failureReason: null,
+                },
+              });
+            }
+          } else {
+            await tx.payment.create({
+              data: {
+                orderId: order.id,
+                gateway: gateway || (paypalCaptureId ? "PAYPAL" : "RAZORPAY"),
+                razorpayOrderId: order.razorpayOrderId || null,
+                razorpayPaymentId: razorpayPaymentId || null,
+                razorpaySignature: razorpaySignature || null,
+                paypalOrderId: paypalOrderId || order.paypalOrderId || null,
+                paypalCaptureId: paypalCaptureId || null,
+                amount: order.total,
+                currency: order.currency,
+                status: "PAID",
+                paymentMethod,
+              },
+            });
+          }
+
+          return true;
+        },
+        { maxWait: 15000, timeout: 30000 }
+      );
+
+      if (!claimed) {
+        return getOrderById(order.id);
+      }
+
+      return toOrderDto(order, {
+        paymentStatus: "PAID",
+        orderStatus: "COMPLETED",
+        paymentMethod,
+        paidAt,
+        razorpayPaymentId: razorpayPaymentId ?? order.razorpayPaymentId,
+        paypalOrderId: paypalOrderId ?? order.paypalOrderId,
+        paypalCaptureId: paypalCaptureId ?? order.paypalCaptureId,
+      });
     }
   }
 
@@ -487,6 +704,8 @@ export async function getOrderById(id: string): Promise<OrderDTO | null> {
           orderStatus: o.orderStatus as OrderStatusType,
           razorpayOrderId: o.razorpayOrderId,
           razorpayPaymentId: o.razorpayPaymentId,
+          paypalOrderId: o.paypalOrderId,
+          paypalCaptureId: o.paypalCaptureId,
           paymentMethod: o.paymentMethod,
           paidAt: o.paidAt?.toISOString() || null,
           createdAt: o.createdAt.toISOString(),
@@ -514,6 +733,8 @@ export async function getOrderById(id: string): Promise<OrderDTO | null> {
       currency: local.currency as CurrencyCode,
       paymentStatus: local.paymentStatus as PaymentStatusType,
       orderStatus: local.orderStatus as OrderStatusType,
+      paypalOrderId: (local as any).paypalOrderId || null,
+      paypalCaptureId: (local as any).paypalCaptureId || null,
       items: local.items.map((i: any) => ({ ...i, currency: i.currency as CurrencyCode })),
     };
   }
@@ -548,6 +769,9 @@ export async function getUserOrders(userId: string): Promise<OrderDTO[]> {
           orderStatus: o.orderStatus as OrderStatusType,
           razorpayOrderId: o.razorpayOrderId,
           razorpayPaymentId: o.razorpayPaymentId,
+          paypalOrderId: o.paypalOrderId,
+          paypalCaptureId: o.paypalCaptureId,
+          paymentMethod: o.paymentMethod,
           paidAt: o.paidAt?.toISOString() || null,
           createdAt: o.createdAt.toISOString(),
           items: o.items.map((i: any) => ({
@@ -573,6 +797,8 @@ export async function getUserOrders(userId: string): Promise<OrderDTO[]> {
     currency: o.currency as CurrencyCode,
     paymentStatus: o.paymentStatus as PaymentStatusType,
     orderStatus: o.orderStatus as OrderStatusType,
+    paypalOrderId: (o as any).paypalOrderId || null,
+    paypalCaptureId: (o as any).paypalCaptureId || null,
     items: o.items.map((i: any) => ({ ...i, currency: i.currency as CurrencyCode })),
   }));
 }

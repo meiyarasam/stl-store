@@ -1,10 +1,14 @@
 import React from "react";
 import Link from "next/link";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth/authOptions";
 import { getOrderById } from "@/lib/database/orders";
 import { getOrderDownloads } from "@/lib/database/downloads";
 import { formatPrice } from "@/lib/currency/currencies";
-import { CheckCircle2, Download, ArrowRight, ShieldCheck, Box } from "lucide-react";
+import { CheckCircle2, Download, ShieldCheck, Box, AlertCircle } from "lucide-react";
 import { PurchaseSuccessBeacon } from "@/components/analytics/PurchaseSuccessBeacon";
+
+export const dynamic = "force-dynamic";
 
 interface PaymentSuccessPageProps {
   searchParams: {
@@ -14,23 +18,62 @@ interface PaymentSuccessPageProps {
 
 export default async function PaymentSuccessPage({ searchParams }: PaymentSuccessPageProps) {
   const orderId = searchParams.orderId;
+  const session = await getServerSession(authOptions);
 
-  const [order, downloads] = await Promise.all([
-    orderId ? getOrderById(orderId) : Promise.resolve(null),
-    orderId ? getOrderDownloads(orderId) : Promise.resolve([]),
-  ]);
+  const rawOrder = orderId ? await getOrderById(orderId) : null;
 
-  const isVerified = order?.paymentStatus === "PAID";
+  // Enforce ownership if user is signed in
+  const sessionUserId = (session?.user as any)?.id;
+  const sessionEmail = session?.user?.email?.toLowerCase();
+  const isOwner =
+    !rawOrder ||
+    !session?.user ||
+    (sessionUserId && rawOrder.userId && rawOrder.userId === sessionUserId) ||
+    (sessionEmail && rawOrder.customerEmail?.toLowerCase() === sessionEmail);
+
+  const order = isOwner ? rawOrder : null;
+  const isVerified = Boolean(order && order.paymentStatus === "PAID");
+  const downloads = isVerified && order ? await getOrderDownloads(order.id) : [];
+
+  if (!order || !isVerified) {
+    return (
+      <div className="max-w-xl mx-auto px-4 sm:px-6 py-20 text-center space-y-5">
+        <div className="w-16 h-16 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center mx-auto shadow-sm">
+          <AlertCircle className="w-8 h-8" />
+        </div>
+        <h1 className="text-2xl font-black text-zinc-950 tracking-tight font-display">
+          {order ? "Payment Not Yet Completed" : "Order Verification Required"}
+        </h1>
+        <p className="text-sm text-zinc-600 leading-relaxed">
+          {order
+            ? `Order #${order.orderNumber} currently has payment status ${order.paymentStatus}. Digital files are only unlocked after payment capture is verified.`
+            : "We could not locate a verified paid order for this confirmation link."}
+        </p>
+        <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
+          <Link
+            href="/checkout"
+            className="py-2.5 px-5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold transition-colors"
+          >
+            Return to Checkout
+          </Link>
+          <Link
+            href="/account/orders"
+            className="py-2.5 px-5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-800 text-xs font-semibold transition-colors"
+          >
+            View My Orders
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-16 space-y-8">
-      {order && isVerified && (
-        <PurchaseSuccessBeacon
-          orderNumber={order.orderNumber}
-          total={Number(order.total)}
-          currency={order.currency}
-        />
-      )}
+      <PurchaseSuccessBeacon
+        orderNumber={order.orderNumber}
+        total={Number(order.total)}
+        currency={order.currency}
+      />
       {/* Success Badge & Banner */}
       <div className="text-center space-y-3">
         <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto shadow-sm">
@@ -52,7 +95,7 @@ export default async function PaymentSuccessPage({ searchParams }: PaymentSucces
               Order Reference
             </span>
             <span className="text-base font-bold text-zinc-950 font-mono">
-              #{order?.orderNumber || "STL-SUCCESS-VERIFIED"}
+              #{order.orderNumber}
             </span>
           </div>
 
@@ -71,27 +114,27 @@ export default async function PaymentSuccessPage({ searchParams }: PaymentSucces
           <div>
             <span className="text-zinc-400 block font-medium">Customer</span>
             <span className="text-zinc-800 font-semibold truncate block">
-              {order?.customerName || "Valued Maker"}
+              {order.customerName || "Valued Maker"}
             </span>
           </div>
           <div>
             <span className="text-zinc-400 block font-medium">Total Amount</span>
             <span className="text-zinc-950 font-bold font-mono">
-              {order ? formatPrice(order.total, order.currency) : "Paid"}
+              {formatPrice(order.total, order.currency)}
             </span>
           </div>
           <div>
             <span className="text-zinc-400 block font-medium">Currency</span>
             <span className="text-zinc-800 font-semibold font-mono">
-              {order?.currency || "USD"}
+              {order.currency}
             </span>
           </div>
           <div>
             <span className="text-zinc-400 block font-medium">Purchase Date</span>
             <span className="text-zinc-800 font-medium" suppressHydrationWarning>
-              {order?.paidAt
+              {order.paidAt
                 ? new Date(order.paidAt).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })
-                : new Date().toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })}
+                : new Date(order.createdAt).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })}
             </span>
           </div>
         </div>
@@ -136,22 +179,12 @@ export default async function PaymentSuccessPage({ searchParams }: PaymentSucces
                 </div>
               ))
             ) : (
-              <div className="p-4 rounded-lg bg-zinc-50 border border-zinc-200 flex items-center justify-between">
-                <div>
-                  <span className="text-xs font-bold text-zinc-900 block font-mono">
-                    ThePrintFactory_Digital_Assets.stl
-                  </span>
-                  <span className="text-[11px] text-zinc-500">
-                    High precision 3D model archive
-                  </span>
-                </div>
-                <a
-                  href="/api/downloads/stream"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-zinc-950 text-white rounded-md text-xs font-bold hover:bg-zinc-800 transition-colors shadow-sm"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Download STL
-                </a>
+              <div className="p-4 rounded-lg bg-zinc-50 border border-zinc-200 text-xs text-zinc-600">
+                Your order is verified and paid. If no attached files are listed yet, open{" "}
+                <Link href="/account/downloads" className="font-semibold text-zinc-950 underline">
+                  My Downloads
+                </Link>{" "}
+                or contact support with order reference <span className="font-mono font-bold">#{order.orderNumber}</span>.
               </div>
             )}
           </div>

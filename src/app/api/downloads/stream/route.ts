@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import prisma, { isDatabaseReachable } from "@/lib/database/prisma";
 import { readPrivateFile } from "@/lib/storage/supabase";
+import { verifyDownloadStreamToken } from "@/services/download.service";
+import { getLocalDevOrder } from "@/services/user.service";
 import path from "path";
 
 export const dynamic = "force-dynamic";
@@ -101,37 +103,46 @@ export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
     const token = searchParams.get("token");
-    const fileId = searchParams.get("fileId");
-    const downloadId = searchParams.get("downloadId");
 
-    let storagePath: string | null = null;
-    let fileName: string = "model.stl";
-    let contentType: string = "model/stl";
-
-    // 1. Resolve from Signed Token
-    if (token) {
-      try {
-        const decoded = JSON.parse(Buffer.from(token, "base64url").toString("utf-8"));
-        if (decoded.exp && Date.now() > decoded.exp) {
-          return NextResponse.json({ error: "Download link has expired" }, { status: 410 });
-        }
-        if (decoded.path) {
-          storagePath = decoded.path;
-          fileName = path.basename(decoded.path);
-        }
-      } catch (e) {
-        // Continue to other resolvers
-      }
+    // Require cryptographically signed stream token generated from a verified PAID download
+    if (!token) {
+      return NextResponse.json(
+        { error: "Authorization token required to download files." },
+        { status: 401 }
+      );
     }
 
-    // 2. Resolve from Database ProductFile or Download
+    const payload = verifyDownloadStreamToken(token);
+    if (!payload) {
+      return NextResponse.json(
+        { error: "Invalid or expired download authorization token." },
+        { status: 403 }
+      );
+    }
+
+    let storagePath: string = payload.storagePath;
+    let fileName: string = payload.fileName || path.basename(payload.storagePath);
+    let contentType: string = "model/stl";
+
+    // Defense-in-depth: Confirm order is still PAID in database or local store
     const dbOnline = await isDatabaseReachable();
     if (dbOnline) {
-      if (fileId && !storagePath) {
-        const pf = await prisma.productFile.findUnique({
-          where: { id: fileId },
-        }).catch(() => null);
+      const order = await prisma.order.findUnique({
+        where: { id: payload.orderId },
+        select: { paymentStatus: true },
+      });
 
+      if (!order || order.paymentStatus !== "PAID") {
+        return NextResponse.json(
+          { error: "Download access denied: order payment is not confirmed." },
+          { status: 403 }
+        );
+      }
+
+      if (payload.productFileId) {
+        const pf = await prisma.productFile.findUnique({
+          where: { id: payload.productFileId },
+        });
         if (pf) {
           storagePath = pf.storagePath;
           fileName = pf.fileName;
@@ -140,30 +151,14 @@ export async function GET(req: Request) {
           else if (pf.fileType === "OBJ") contentType = "model/obj";
         }
       }
-
-      if (downloadId && !storagePath) {
-        const dl = await prisma.download.findUnique({
-          where: { id: downloadId },
-          include: { productFile: true },
-        }).catch(() => null);
-
-        if (dl?.productFile) {
-          storagePath = dl.productFile.storagePath;
-          fileName = dl.productFile.fileName;
-          if (dl.productFile.fileType === "ZIP") contentType = "application/zip";
-          else if (dl.productFile.fileType === "THREE_MF") contentType = "model/3mf";
-        }
+    } else {
+      const localOrder = getLocalDevOrder(payload.orderId);
+      if (!localOrder || localOrder.paymentStatus !== "PAID") {
+        return NextResponse.json(
+          { error: "Download access denied: order payment is not confirmed." },
+          { status: 403 }
+        );
       }
-    }
-
-    // 3. Fallback to fileId as default name if no path determined
-    if (!storagePath && fileId) {
-      storagePath = `products/default/${fileId}.stl`;
-      fileName = `${fileId.replace(/[^a-zA-Z0-9_.-]/g, "_")}.stl`;
-    }
-
-    if (!storagePath) {
-      storagePath = "products/default/model.stl";
     }
 
     // Determine correct content type from extension
@@ -173,7 +168,7 @@ export async function GET(req: Request) {
     else if (ext === "obj") contentType = "model/obj";
     else contentType = "model/stl";
 
-    // 4. Read binary file from secure dual storage
+    // Read binary file from secure dual storage
     const fileResult = await readPrivateFile(storagePath);
 
     let outputBuffer: Buffer;

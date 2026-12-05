@@ -2,8 +2,14 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth/authOptions";
 import { paypalCreateOrderSchema } from "@/schemas";
-import { createPendingOrder, attachPaypalOrderId, getOrderById } from "@/lib/database/orders";
-import { createPaypalOrder } from "@/services/paypal.service";
+import { createPendingOrder, attachPaypalOrderId, getOrderById, markOrderPaidAndGenerateDownloads } from "@/lib/database/orders";
+import {
+  createPaypalOrder,
+  getPaypalOrder,
+  validateCapturedOrderData,
+  extractPaypalApproveUrl,
+  formatPaypalCurrencyAmount,
+} from "@/services/paypal.service";
 import { CurrencyCode } from "@/types";
 
 export async function POST(req: Request) {
@@ -50,6 +56,13 @@ export async function POST(req: Request) {
             error: "Order has already been paid",
             redirectUrl: `/payment/success?orderId=${targetOrder.id}`,
           },
+          { status: 400 }
+        );
+      }
+
+      if (targetOrder.paymentStatus !== "PENDING") {
+        return NextResponse.json(
+          { error: `Cannot initiate PayPal checkout for order in status: ${targetOrder.paymentStatus}` },
           { status: 400 }
         );
       }
@@ -112,6 +125,71 @@ export async function POST(req: Request) {
       requestOrigin = undefined;
     }
 
+    // Reuse an existing uncaptured PayPal gateway order mapped to this pending internal order when valid
+    if (targetOrder.paypalOrderId) {
+      try {
+        const existingGatewayOrder = await getPaypalOrder(targetOrder.paypalOrderId);
+        const gatewayStatus = (existingGatewayOrder?.status || "").toUpperCase();
+        const unitAmount = existingGatewayOrder?.purchase_units?.[0]?.amount;
+        const expectedAmountStr = formatPaypalCurrencyAmount(targetOrder.total, targetOrder.currency);
+        const amountMatches =
+          unitAmount?.currency_code?.toUpperCase() === targetOrder.currency.toUpperCase() &&
+          unitAmount?.value === expectedAmountStr;
+
+        if (gatewayStatus === "COMPLETED") {
+          const verified = validateCapturedOrderData(existingGatewayOrder, targetOrder.paypalOrderId, {
+            id: targetOrder.id,
+            orderNumber: targetOrder.orderNumber,
+            total: targetOrder.total,
+            currency: targetOrder.currency,
+          });
+          if (verified.success && verified.captureId) {
+            await markOrderPaidAndGenerateDownloads({
+              orderId: targetOrder.id,
+              paypalOrderId: targetOrder.paypalOrderId,
+              paypalCaptureId: verified.captureId,
+              paymentMethod: "PayPal",
+              gateway: "PAYPAL",
+            });
+            return NextResponse.json(
+              {
+                error: "Order has already been paid",
+                redirectUrl: `/payment/success?orderId=${targetOrder.id}`,
+              },
+              { status: 400 }
+            );
+          }
+        }
+
+        if (
+          amountMatches &&
+          (gatewayStatus === "CREATED" || gatewayStatus === "PAYER_ACTION_REQUIRED" || gatewayStatus === "APPROVED")
+        ) {
+          const existingApproveUrl = extractPaypalApproveUrl(existingGatewayOrder.links);
+          if (existingApproveUrl) {
+            console.info(
+              `[PayPal] Reusing pending PayPal order ${existingGatewayOrder.id} for internal order ${targetOrder.id} (status=${gatewayStatus})`
+            );
+            return NextResponse.json({
+              success: true,
+              orderId: targetOrder.id,
+              orderNumber: targetOrder.orderNumber,
+              paypalOrderId: existingGatewayOrder.id,
+              approveUrl: existingApproveUrl,
+              amount: targetOrder.total,
+              currency: targetOrder.currency,
+              reused: true,
+            });
+          }
+        }
+      } catch (reuseErr: any) {
+        console.warn(
+          `[PayPal] Could not reuse previous PayPal order ${targetOrder.paypalOrderId} for ${targetOrder.id}:`,
+          reuseErr?.message
+        );
+      }
+    }
+
     // Create PayPal v2 Order
     const paypalOrder = await createPaypalOrder({
       orderId: targetOrder.id,
@@ -129,6 +207,10 @@ export async function POST(req: Request) {
 
     // Attach paypalOrderId to database order
     await attachPaypalOrderId(targetOrder.id, paypalOrder.id);
+
+    console.info(
+      `[PayPal] Order created: internal=${targetOrder.id}, paypal=${paypalOrder.id}, amount=${targetOrder.total} ${targetOrder.currency}`
+    );
 
     return NextResponse.json({
       success: true,
